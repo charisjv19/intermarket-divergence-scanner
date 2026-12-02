@@ -96,9 +96,9 @@ class TestSimulateFills(unittest.TestCase):
     def test_limit_fill_then_tp(self):
         bars = _bars(
             [
-                ("2026-09-17 09:05", 100.5, 100.8, 100.2, 100.4),
-                ("2026-09-17 09:06", 100.3, 100.4, 99.9, 100.0),  # trades to 100 limit
-                ("2026-09-17 09:07", 100.1, 103.2, 100.0, 103.0),
+                ("2026-09-17 09:07", 100.5, 100.8, 100.2, 100.4),
+                ("2026-09-17 09:08", 100.3, 100.4, 99.9, 100.0),  # trades to 100 limit
+                ("2026-09-17 09:09", 100.1, 103.2, 100.0, 103.0),
             ]
         )
         sig = _sig(
@@ -125,9 +125,9 @@ class TestSimulateFills(unittest.TestCase):
     def test_short_limit_fill_uses_high(self):
         bars = _bars(
             [
-                ("2026-09-17 13:05", 99.5, 99.8, 99.2, 99.4),
-                ("2026-09-17 13:06", 99.6, 100.1, 99.5, 100.0),  # high reaches 100
-                ("2026-09-17 13:07", 99.9, 100.0, 97.0, 97.2),
+                ("2026-09-17 13:07", 99.5, 99.8, 99.2, 99.4),
+                ("2026-09-17 13:08", 99.6, 100.1, 99.5, 100.0),  # high reaches 100
+                ("2026-09-17 13:09", 99.9, 100.0, 97.0, 97.2),
             ]
         )
         sig = _sig(
@@ -199,6 +199,82 @@ class TestSimulateFills(unittest.TestCase):
         self.assertEqual([s["action"] for s in out["path"]], ["market_fill_at_close", "stop"])
 
 
+class TestLimitNoLookahead(unittest.TestCase):
+    """fvg_bar is the FVG middle bar. The gap exists only after the third bar
+    (fvg_bar + 1) closes, so neither the middle nor the third bar can fill."""
+
+    def _limit_sig(self, **kw):
+        base = dict(
+            entry_type="FVG_AFTER_SMT",
+            entry_price=100.0,
+            take_profit=103.0,
+            fvg_bar=datetime(2026, 9, 17, 9, 5, tzinfo=ET),
+        )
+        base.update(kw)
+        return _sig(**base)
+
+    def test_middle_bar_through_entry_does_not_fill(self):
+        bars = _bars(
+            [
+                ("2026-09-17 09:05", 99.5, 100.8, 99.5, 100.6),   # middle bar spans the 100 entry
+                ("2026-09-17 09:06", 100.6, 101.0, 100.5, 100.9),  # third bar: gap confirmed at its close
+                ("2026-09-17 09:07", 100.9, 101.2, 100.6, 101.0),  # never back to 100
+            ]
+        )
+        out = simulate_one(self._limit_sig(), bars)
+        self.assertEqual(out["outcome"], "no_fill_never_traded")
+        self.assertTrue(all(s["time"] >= pd.Timestamp("2026-09-17 09:07", tz=ET) for s in out["path"]))
+
+    def test_middle_bar_through_target_is_not_a_win(self):
+        # Middle bar spans entry AND the 103 target: the old simulator scored a win.
+        bars = _bars(
+            [
+                ("2026-09-17 09:05", 99.5, 103.5, 99.5, 103.0),
+                ("2026-09-17 09:06", 103.0, 103.4, 102.0, 102.2),
+            ]
+        )
+        out = simulate_one(self._limit_sig(), bars)
+        self.assertNotEqual(out["outcome"], "win")
+        self.assertTrue(pd.isna(out["exit_price"]))
+
+    def test_first_eligible_fill_is_fvg_bar_plus_2(self):
+        bars = _bars(
+            [
+                ("2026-09-17 09:05", 99.5, 100.8, 99.5, 100.6),
+                ("2026-09-17 09:06", 100.6, 101.0, 100.5, 100.9),
+                ("2026-09-17 09:07", 100.9, 101.0, 99.9, 100.1),   # first bar that can fill
+                ("2026-09-17 09:08", 100.1, 103.2, 100.0, 103.0),
+            ]
+        )
+        out = simulate_one(self._limit_sig(), bars)
+        self.assertEqual(out["outcome"], "win")
+        self.assertEqual(out["path"][0]["action"], "limit_fill")
+        self.assertEqual(_to_et_min(out["path"][0]["time"]), "09:07")
+
+    def test_50pct_on_middle_or_third_bar_does_not_cancel(self):
+        # 50% level 101.5 printed on bars that precede the order; not a cancel.
+        bars = _bars(
+            [
+                ("2026-09-17 09:05", 99.5, 101.6, 99.5, 101.4),
+                ("2026-09-17 09:06", 101.4, 101.8, 100.5, 100.9),
+                ("2026-09-17 09:07", 100.9, 101.0, 99.9, 100.1),
+                ("2026-09-17 09:08", 100.1, 103.2, 100.0, 103.0),
+            ]
+        )
+        out = simulate_one(self._limit_sig(), bars)
+        self.assertEqual(out["outcome"], "win")
+
+    def test_smt_in_fvg_market_entry_unchanged(self):
+        bars = _bars(
+            [
+                ("2026-09-17 09:00", 100.0, 100.2, 99.8, 100.0),
+                ("2026-09-17 09:01", 100.0, 100.2, 98.5, 99.0),
+            ]
+        )
+        out = simulate_one(_sig(), bars)
+        self.assertEqual(_to_et_min(out["path"][0]["time"]), "09:00")
+
+
 class TestLimitCancelsAndMorningExtend(unittest.TestCase):
     def test_limit_times_out_at_exactly_20_minutes(self):
         """fvg_bar 09:05 → deadline 09:25. The 09:25 bar would fill; still timeout."""
@@ -236,9 +312,9 @@ class TestLimitCancelsAndMorningExtend(unittest.TestCase):
         # entry 100, TP 103 → 50% level 101.5. High prints it; low never reaches 100.
         bars = _bars(
             [
-                ("2026-09-17 09:05", 100.8, 101.2, 100.6, 100.7),
-                ("2026-09-17 09:06", 100.7, 101.6, 100.5, 101.4),  # high 101.6
-                ("2026-09-17 09:07", 100.4, 100.5, 99.9, 100.0),  # would have filled
+                ("2026-09-17 09:07", 100.8, 101.2, 100.6, 100.7),
+                ("2026-09-17 09:08", 100.7, 101.6, 100.5, 101.4),  # high 101.6
+                ("2026-09-17 09:09", 100.4, 100.5, 99.9, 100.0),  # would have filled
             ]
         )
         sig = _sig(
@@ -256,8 +332,8 @@ class TestLimitCancelsAndMorningExtend(unittest.TestCase):
         # entry 100, TP 97 → 50% level 98.5. Low prints it; high never reaches 100.
         bars = _bars(
             [
-                ("2026-09-17 13:05", 99.4, 99.8, 99.0, 99.2),
-                ("2026-09-17 13:06", 99.2, 99.3, 98.4, 98.6),
+                ("2026-09-17 13:07", 99.4, 99.8, 99.0, 99.2),
+                ("2026-09-17 13:08", 99.2, 99.3, 98.4, 98.6),
             ]
         )
         sig = _sig(

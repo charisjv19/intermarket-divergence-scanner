@@ -16,6 +16,18 @@ bar's high/low already printed, so stop/target checks start on the
 **next** bar. FVG_AFTER_SMT is a limit at the FVG 50% level; the fill
 bar itself is eligible for stop/target after the limit trades.
 
+## FVG_AFTER_SMT placement — no look-ahead
+
+`fvg_bar` is the **middle** bar (j) of the 3-bar FVG window (j-1, j, j+1).
+The gap does not exist until bar j+1 closes, at `fvg_bar + 2 min`
+(`FVG_CONFIRM_MINUTES`). The limit is placed then; the first bar that can
+fill it, or trigger the 50%-to-TP cancel, starts at `fvg_bar + 2 min`.
+Bars j and j+1 are never fill candidates, even when they trade through
+the 50% level (the middle bar almost always does). The 20-minute cancel
+below is still measured from `fvg_bar`. Before this rule the simulator
+filled limits on bar j, a one-bar look-ahead that filled every limit
+signal. Do not reintroduce it.
+
 ## Touch logic — high/low, never close
 
 Stop and target are hit when the bar **high** or **low** reaches the
