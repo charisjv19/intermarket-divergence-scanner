@@ -17,7 +17,9 @@ of the 3-bar FVG window. The gap only exists once the third bar
 (fvg_bar + 1 min) closes, so the limit is placed at fvg_bar + 2 min and the
 first bar that can fill it (or trigger the 50%-to-TP cancel) is the bar
 starting at fvg_bar + 2 min. The middle and third bars are never fill
-candidates. The 20-minute cancel is still measured from fvg_bar.
+candidates. If price already reached 50% of the way to TP on the middle or
+third bar, the order is never placed (no_fill_50pct): the trader stays out.
+The 20-minute cancel is still measured from fvg_bar.
 
 Same-bar SL and TP: stop first (conservative). Session windows match
 the scanner: NY Morning 8:00–10:30 ET, NY Afternoon 1:00–3:00 PM ET.
@@ -231,6 +233,12 @@ def simulate_one(row: pd.Series, bars: pd.DataFrame) -> dict:
     fill_bar = wait.iloc[0] if filled else None
 
     if is_limit:
+        # Stay out: if the move already ran 50% of the way to TP while the FVG
+        # was forming (middle or third bar), the limit is never placed.
+        forming = bars[(bars["time"] >= start) & (bars["time"] < placed)]
+        for _, bar in forming.iterrows():
+            if _ran_50pct_to_tp(direction, entry, tp, bar["high"], bar["low"]):
+                return _empty_result("no_fill_50pct", [_bar_step(bar, "skip_50pct_before_placement")])
         deadline = start + pd.Timedelta(minutes=LIMIT_FILL_MINUTES)  # from fvg_bar, not placement
         for _, bar in wait.iterrows():
             if bar["time"] >= deadline:

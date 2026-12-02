@@ -251,8 +251,9 @@ class TestLimitNoLookahead(unittest.TestCase):
         self.assertEqual(out["path"][0]["action"], "limit_fill")
         self.assertEqual(_to_et_min(out["path"][0]["time"]), "09:07")
 
-    def test_50pct_on_middle_or_third_bar_does_not_cancel(self):
-        # 50% level 101.5 printed on bars that precede the order; not a cancel.
+    def test_50pct_on_middle_or_third_bar_means_stay_out(self):
+        # 50% level 101.5 printed while the FVG was forming: the order is never placed,
+        # even though 09:07 would have filled and 09:08 would have hit TP.
         bars = _bars(
             [
                 ("2026-09-17 09:05", 99.5, 101.6, 99.5, 101.4),
@@ -262,7 +263,27 @@ class TestLimitNoLookahead(unittest.TestCase):
             ]
         )
         out = simulate_one(self._limit_sig(), bars)
-        self.assertEqual(out["outcome"], "win")
+        self.assertEqual(out["outcome"], "no_fill_50pct")
+        self.assertEqual(out["path"][-1]["action"], "skip_50pct_before_placement")
+
+    def test_third_bar_50pct_short_means_stay_out(self):
+        # SHORT entry 100, TP 97 -> 50% level 98.5; third bar low 98.4.
+        bars = _bars(
+            [
+                ("2026-09-17 13:05", 100.5, 100.6, 99.0, 99.2),
+                ("2026-09-17 13:06", 99.2, 99.3, 98.4, 98.6),
+                ("2026-09-17 13:07", 98.6, 100.1, 98.6, 100.0),
+            ]
+        )
+        sig = self._limit_sig(
+            session="NY Afternoon",
+            smt_time=datetime(2026, 9, 17, 13, 0, tzinfo=ET),
+            direction="SHORT",
+            stop_loss=101.0,
+            take_profit=97.0,
+            fvg_bar=datetime(2026, 9, 17, 13, 5, tzinfo=ET),
+        )
+        self.assertEqual(simulate_one(sig, bars)["outcome"], "no_fill_50pct")
 
     def test_smt_in_fvg_market_entry_unchanged(self):
         bars = _bars(
