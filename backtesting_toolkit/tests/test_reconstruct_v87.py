@@ -108,9 +108,15 @@ class TestReconstructSimIsLimit(unittest.TestCase):
                  "open": 102.0, "high": 103.0, "low": 101.5, "close": 102.0},
                 {"time": pd.Timestamp("2026-02-02 08:21", tz=ET).tz_convert("UTC"),
                  "open": 102.0, "high": 102.5, "low": 101.0, "close": 101.5},
+                # 08:22 is fvg_bar (FVG middle bar) and 08:23 the third bar: the
+                # limit does not exist yet, so neither can fill.
                 {"time": pd.Timestamp("2026-02-02 08:22", tz=ET).tz_convert("UTC"),
-                 "open": 101.5, "high": 101.8, "low": 99.5, "close": 100.5},
+                 "open": 101.5, "high": 101.8, "low": 101.2, "close": 101.5},
                 {"time": pd.Timestamp("2026-02-02 08:23", tz=ET).tz_convert("UTC"),
+                 "open": 101.5, "high": 101.9, "low": 101.1, "close": 101.4},
+                {"time": pd.Timestamp("2026-02-02 08:24", tz=ET).tz_convert("UTC"),
+                 "open": 101.5, "high": 101.8, "low": 99.5, "close": 100.5},
+                {"time": pd.Timestamp("2026-02-02 08:25", tz=ET).tz_convert("UTC"),
                  "open": 100.5, "high": 111.0, "low": 100.0, "close": 110.5},
             ]
         )
@@ -119,7 +125,7 @@ class TestReconstructSimIsLimit(unittest.TestCase):
         self.assertEqual(filled.iloc[0]["outcome"], "win")
         self.assertEqual(float(filled.iloc[0]["entry_price"]), 100.0)
         # If it had market-filled at 08:20 close, SL/TP would start 08:21 (low 101, never 100).
-        # Limit fill is on 08:22 (low 99.5), then 08:23 high 111 hits 1.5R TP 110.5.
+        # Limit fill is on 08:24 (fvg_bar + 2, low 99.5), then 08:25 high 111 hits 1.5R TP 110.5.
 
     def test_naive_smt_in_fvg_market_path_would_differ(self):
         """Guard: simulate_fills(SMT_IN_FVG) is market; reconstruction must not use that."""
