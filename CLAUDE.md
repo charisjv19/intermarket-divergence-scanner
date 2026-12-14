@@ -53,7 +53,8 @@ Key points from those (the files are authoritative):
 - Settings: repo-root `.env` (gitignored; every key documented in
   `.env.example`), loaded by the runner itself, not stored in the services.
   Never print or commit its values.
-- Service stdout/stderr: `live_scanners/logs/<service>.log` (rotated at 10 MB).
+- Service stdout/stderr: `live_scanners/logs/<service>.log` (rotated at service start once over 10 MB; online rotation is off because
+  it makes NSSM 2.24 hang in Stop Pending).
 - Permanent signal log (never delete): `<LIVE_SIGNALS_DIR>/<v881|v811>_alerts.jsonl`
   and `.csv`; `LIVE_SIGNALS_DIR` defaults to the gitignored `live_signals/` in
   the repo root. Working state in `live_scanners/state/` and

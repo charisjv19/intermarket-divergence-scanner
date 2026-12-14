@@ -7,7 +7,7 @@
 
   Each service runs the repo's .venv Python from the repo root, starts on boot
   (delayed auto-start, so the network is up), restarts 10s after a crash, and
-  logs stdout+stderr to live_scanners\logs\<service>.log with rotation.
+  logs stdout+stderr to live_scanners\logs\<service>.log, rotated at service start once over 10 MB.
 
   Secrets are NOT stored in the service: the runner loads the repo-root .env
   itself (live_scanners/runner.py: load_local_env), so editing .env and
@@ -95,7 +95,10 @@ try {
             @('AppStdout', $log),
             @('AppStderr', $log),
             @('AppRotateFiles', '1'),
-            @('AppRotateOnline', '1'),
+            # Rotate only when the service starts. With online rotation NSSM 2.24
+            # reads output through its own pipe thread and hangs in Stop Pending
+            # when stopping the venv launcher -> python.exe process chain.
+            @('AppRotateOnline', '0'),
             @('AppRotateBytes', '10485760'),
             @('AppRestartDelay', '10000'),
             @('AppThrottle', '5000')
