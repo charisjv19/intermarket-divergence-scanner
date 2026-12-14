@@ -209,6 +209,12 @@ backtesting_toolkit/cache/
 # Live scanner working state (bar snapshots + already-alerted identities)
 live_scanners/state/
 live_scanners/bars/
+# NSSM service stdout/stderr logs (rotated)
+live_scanners/logs/
+# Default permanent signal log folder (LIVE_SIGNALS_DIR in .env overrides it)
+/live_signals/
+# Personal, machine-specific Claude Code notes
+CLAUDE.local.md
 
 # Ruff stuff:
 .ruff_cache/

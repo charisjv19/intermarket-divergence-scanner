@@ -12,10 +12,9 @@ This is an active research project. The scanner is built iteratively — each ve
 
 ```
 ├── live_scanners/                 # LIVE — what is running right now
-│   ├── smt_scanner_v8_7.py        #   live copy of v8.7 (frozen)
-│   ├── smt_scanner_v8_8.py        #   live copy of tagged OOS v8.8
-│   ├── smt_scanner_v8_10.py       #   live copy of v8.10 (dual-confirm + 90-min sw1 staleness)
-│   ├── runner.py, feed.py, relay.py, v87.py, v88.py, v810.py   # poll TopstepX, score, post to Slack
+│   ├── smt_scanner_v8_8_1.py      #   live copy of v8.8.1 (OOS v8.8 + LA1/LA2)
+│   ├── smt_scanner_v8_11.py       #   live copy of v8.11 (v8.10 dual-confirm + LA1/LA2)
+│   ├── runner.py, feed.py, relay.py, v881.py, v811.py   # poll TopstepX, score, post to Slack
 │   ├── START_HERE.txt             #   step-by-step VS Code setup
 │   ├── README.md
 │   ├── LIVE_SCANNER_NOTES.md      #   chart-vs-Slack observation log (observation only)
@@ -37,7 +36,9 @@ This is an active research project. The scanner is built iteratively — each ve
 │   ├── smt_scanner_v8_2.py … smt_scanner_v8_7.py
 │   ├── smt_scanner_v8_8.py        #   tagged OOS v8.8
 │   ├── smt_scanner_v8_9.py        #   NOT run live — its change is omitted going forward (see CHANGE_LOG)
-│   └── smt_scanner_v8_10.py
+│   ├── smt_scanner_v8_10.py
+│   ├── smt_scanner_v8_8_1.py      #   v8.8 + look-ahead fixes (live)
+│   └── smt_scanner_v8_11.py       #   v8.10 + look-ahead fixes (live)
 ├── tests/                         # v8.8 / v8.9 scanner correctness tests
 ├── tools/
 │   ├── swing_marker_detection.py / .pine        # 4-bar swing markers (Python + Pine)
@@ -335,8 +336,67 @@ results.to_csv('signals_output.csv', index=False)
 
 ---
 
+## Run it yourself
+
+The live scanners (v8.8.1 and v8.11) run on any Windows PC with Python 3.11+.
+Commands are PowerShell, run from the repo root. Nothing in the repo is tied
+to one machine: your own settings go in `.env`, which is gitignored.
+
+**Live data needs your own TopstepX / ProjectX API access** (a username and
+API key from your account). Without it the scanners cannot pull bars. Slack
+alerts need your own Slack incoming webhook.
+
+1. Clone the repo and open its root folder:
+   ```powershell
+   git clone <this repo's URL>
+   cd intermarket-divergence-scanner
+   ```
+2. Create a virtual environment and install the packages:
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+3. Copy `.env.example` to `.env` and fill in your values (each setting has a
+   one-line comment):
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env
+   ```
+   `LIVE_SIGNALS_DIR` is where every alert is saved permanently
+   (`<version>_alerts.jsonl` and `.csv`); the default `live_signals` is a
+   gitignored folder in the repo.
+4. Check Slack, then run one scanner by hand:
+   ```powershell
+   .\.venv\Scripts\python.exe -m live_scanners.v811 --test-webhook
+   .\.venv\Scripts\python.exe -m live_scanners.v811 --once
+   .\.venv\Scripts\python.exe -m live_scanners.v811
+   ```
+   `--test-webhook` posts one test alert and exits; `--once` runs a single
+   poll. The first poll records signals already in the lookback window
+   without alerting, so only new signals are posted. Use
+   `live_scanners.v881` for v8.8.1. Stop with Ctrl+C.
+5. Optional: run both scanners 24/7 as Windows services (starts on boot,
+   restarts after a crash). In an **administrator** PowerShell:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File live_scanners\install_services.ps1 -Start
+   ```
+   It installs [NSSM](https://nssm.cc/) with winget if needed and creates
+   `SMTScanner_v881` and `SMTScanner_v811` (rename with `-V881ServiceName` /
+   `-V811ServiceName`). Logs go to `live_scanners\logs\`. Check them with
+   `Get-Service SMTScanner_v881, SMTScanner_v811`; restart with
+   `nssm restart SMTScanner_v881`; remove with `-Remove`.
+
+Tests (no `.env` or API access needed):
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s live_scanners/tests -t .
+```
+
+More detail on the live loop: `live_scanners/README.md`.
+
+---
+
 ## Status
 
-Active development. Live (Slack alerts, no automated execution): v8.7, tagged OOS v8.8 and v8.10 — see `live_scanners/`. v8.9 is not run live.
+Active development. Live (Slack alerts, no automated execution): v8.8.1 and v8.11 — see `live_scanners/` and "Run it yourself" above. v8.9 is not run live.
 
 Live-achievable backtests of v8.7 / v8.8 / v8.9 at the 50% FVG entry show negative expectancy so far; see `backtesting_toolkit/entry_variants.md`. Audit item S11 is still open.

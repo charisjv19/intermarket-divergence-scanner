@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -125,9 +127,10 @@ class TestBarsToFrameAndCsv(unittest.TestCase):
     def test_csv_columns_match_scanner_load(self):
         df = _ohlc([10, 11, 12, 15, 14], [9, 10, 10, 11, 10])
         df = px.compute_swings(df)
-        path = "/tmp/test_projectx_pull.csv"
-        px.to_scanner_csv(df, path)
-        loaded = pd.read_csv(path)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test_projectx_pull.csv"
+            px.to_scanner_csv(df, str(path))
+            loaded = pd.read_csv(path)
         self.assertEqual(list(loaded.columns), px.OUTPUT_COLUMNS)
         loaded["time"] = pd.to_datetime(loaded["time"], utc=True)
         self.assertTrue(loaded["time"].dt.tz is not None)

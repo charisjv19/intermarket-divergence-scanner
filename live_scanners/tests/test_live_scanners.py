@@ -1,8 +1,7 @@
-"""Live v8.7 / v8.8 scanners. Fake ProjectX client — no live API."""
+"""Live v8.8.1 / v8.11 scanners. Fake ProjectX client — no live API."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import tempfile
@@ -21,17 +20,23 @@ from live_scanners.feed import (
     snapshot,
 )
 from live_scanners.relay import (
+    CSV_COLUMNS,
+    append_csv,
+    artifacts_csv_path,
     format_text,
     identity_str,
     post_webhook,
     row_to_payload,
+    send_restart_notice,
     send_test_webhook,
 )
 from live_scanners.runner import (
+    DEFAULT_ARTIFACTS_DIR,
     DEFAULT_EXTRA_CLOSE_SEC,
     LIVE_FETCH_TIMEOUT_SEC,
-    V88_OOS_SHA256,
+    REPO_ROOT,
     attach_levels,
+    default_artifacts_jsonl,
     load_local_env,
     load_scanner,
     loop,
@@ -39,6 +44,7 @@ from live_scanners.runner import (
     new_rows,
     normalize_version,
     process_once,
+    resolve_artifacts_jsonl,
     seconds_until_next_close,
     sleep_seconds_after_poll,
 )
@@ -168,14 +174,14 @@ class TestRelay(unittest.TestCase):
         self.assertEqual(identity_str(a), identity_str(b))
 
     def test_format_includes_version_and_levels(self):
-        payload = row_to_payload(_signal_row(), version="v8.8")
+        payload = row_to_payload(_signal_row(), version="v8.8.1")
         text = format_text(payload)
-        self.assertIn("[v8.8]", text)
+        self.assertIn("[v8.8.1]", text)
         self.assertIn("FVG_AFTER_SMT LONG MES", text)
         self.assertIn("entry 6700.5", text)
 
     def test_format_includes_swings_and_fvg(self):
-        payload = row_to_payload(_signal_row(), version="v8.8")
+        payload = row_to_payload(_signal_row(), version="v8.8.1")
         text = format_text(payload)
         self.assertIn("MES  sw1 2026-09-29 13:10 @ 6698", text)
         self.assertIn("sw2 2026-09-29 13:24 @ 6694", text)
@@ -184,7 +190,7 @@ class TestRelay(unittest.TestCase):
         self.assertIn("FVG target: after SMT  2026-09-29 13:25  6698-6703", text)
 
     def test_format_reports_15m_macro_regime(self):
-        payload = row_to_payload(_signal_row(), version="v8.8")
+        payload = row_to_payload(_signal_row(), version="v8.8.1")
         text = format_text(payload)
         self.assertIn("15m macro: BULLISH  (aligned LONG)", text)
         self.assertIn("MES STRONGLY BULLISH   MNQ BULLISH SLOWING", text)
@@ -196,7 +202,7 @@ class TestRelay(unittest.TestCase):
                 es_15m_bias="STRONGLY BEARISH",
                 nq_15m_bias="BEARISH SLOWING",
             ),
-            version="v8.8",
+            version="v8.8.1",
         )
         short_text = format_text(short)
         self.assertIn("15m macro: BEARISH (SLOWING)  (aligned SHORT)", short_text)
@@ -205,7 +211,7 @@ class TestRelay(unittest.TestCase):
     def test_format_lists_each_sw1_when_multiple(self):
         payload = row_to_payload(
             _signal_row(confirmations_count=3, alt_sw1_times="13:16, 13:21"),
-            version="v8.7",
+            version="v8.11",
         )
         text = format_text(payload)
         self.assertIn("sw1s: 3  13:10 (primary), 13:16, 13:21", text)
@@ -222,7 +228,7 @@ class TestRelay(unittest.TestCase):
                 pre_fvg_low=6699.25,
                 pre_fvg_high=6701.50,
             ),
-            version="v8.8",
+            version="v8.8.1",
         )
         text = format_text(payload)
         self.assertIn("FVG target: pre-existing  2026-09-29 13:18  6699.25-6701.5", text)
@@ -243,15 +249,15 @@ class TestRelay(unittest.TestCase):
             return Resp()
 
         with patch("live_scanners.relay.requests.post", fake_post):
-            post_webhook("https://hooks.example/x", row_to_payload(_signal_row(), version="v8.7"))
+            post_webhook("https://hooks.example/x", row_to_payload(_signal_row(), version="v8.8.1"))
         self.assertEqual(seen["url"], "https://hooks.example/x")
-        self.assertIn("[v8.7]", seen["json"]["text"])
+        self.assertIn("[v8.8.1]", seen["json"]["text"])
         self.assertTrue(seen["json"]["mrkdwn"])
         self.assertNotIn("payload", seen["json"])
 
     def test_send_test_webhook_requires_url(self):
         with self.assertRaises(RuntimeError):
-            send_test_webhook("v8.8", [])
+            send_test_webhook("v8.8.1", [])
 
     def test_send_test_webhook_posts(self):
         posted = []
@@ -266,15 +272,64 @@ class TestRelay(unittest.TestCase):
             return Resp()
 
         with patch("live_scanners.relay.requests.post", fake_post):
-            send_test_webhook("v8.8", ["https://hooks.example/x"])
+            send_test_webhook("v8.8.1", ["https://hooks.example/x"])
         self.assertEqual(posted[0][0], "https://hooks.example/x")
         text = posted[0][1]["text"]
         self.assertIn("TEST_WEBHOOK", text)
+        self.assertIn("[v8.8.1]", text)
+        self.assertIn("TEST from v8.8.1", text)
+        self.assertEqual(posted[0][1]["username"], "SMT v8.8.1")
         self.assertIn("MES  sw1", text)
         self.assertIn("sw1s: 3", text)
         self.assertIn("FVG target:", text)
         self.assertIn("15m macro: BULLISH  (aligned LONG)", text)
         self.assertIn("MES STRONGLY BULLISH   MNQ BULLISH SLOWING", text)
+
+    def test_append_csv_writes_header_once_and_never_overwrites(self):
+        payload = row_to_payload(_signal_row(), version="v8.8.1")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nested" / "v881_alerts.csv"
+            append_csv(path, payload)
+            append_csv(path, {**payload, "direction": "SHORT", "identity": "other"})
+            text = path.read_text(encoding="utf-8")
+            lines = text.strip().splitlines()
+            self.assertEqual(len(lines), 3)
+            header = lines[0].split(",")
+            self.assertEqual(header[0], "relayed_at")
+            self.assertEqual(header[1], "version")
+            self.assertEqual(header[2], "entry_type")
+            self.assertIn("direction", header)
+            self.assertIn("entry_price", header)
+            self.assertIn("stop_loss", header)
+            self.assertIn("take_profit", header)
+            self.assertEqual(header, list(CSV_COLUMNS))
+            self.assertIn("LONG", lines[1])
+            self.assertIn("SHORT", lines[2])
+            self.assertIn("v8.8.1", lines[1])
+
+    def test_send_restart_notice_posts_versioned_message(self):
+        posted = []
+
+        def fake_post(url, json=None, timeout=None):
+            posted.append((url, json))
+
+            class Resp:
+                status_code = 200
+                text = "ok"
+
+            return Resp()
+
+        with patch("live_scanners.relay.requests.post", fake_post):
+            send_restart_notice("v8.11", ["https://hooks.example/x"])
+        self.assertEqual(posted[0][0], "https://hooks.example/x")
+        self.assertIn("[v8.11]", posted[0][1]["text"])
+        self.assertIn("scanner restarted", posted[0][1]["text"])
+        self.assertEqual(posted[0][1]["username"], "SMT v8.11")
+
+    def test_send_restart_notice_noop_without_urls(self):
+        with patch("live_scanners.relay.requests.post") as fake_post:
+            send_restart_notice("v8.8.1", [])
+        fake_post.assert_not_called()
 
 
 class TestLocalEnv(unittest.TestCase):
@@ -295,12 +350,41 @@ class TestLocalEnv(unittest.TestCase):
 
 
 class TestRunner(unittest.TestCase):
+    def test_resolve_artifacts_jsonl_prefers_cli_then_env_then_default(self):
+        self.assertEqual(DEFAULT_ARTIFACTS_DIR, REPO_ROOT / "live_signals")
+        self.assertEqual(
+            default_artifacts_jsonl("v8.8.1", env={}),
+            DEFAULT_ARTIFACTS_DIR / "v881_alerts.jsonl",
+        )
+        self.assertEqual(
+            default_artifacts_jsonl("v811", env={}),
+            DEFAULT_ARTIFACTS_DIR / "v811_alerts.jsonl",
+        )
+        cli = resolve_artifacts_jsonl("custom/v881_alerts.jsonl", version="v8.8.1")
+        self.assertEqual(cli, Path("custom/v881_alerts.jsonl"))
+        abs_dir = Path(tempfile.gettempdir()) / "signals"
+        env_path = resolve_artifacts_jsonl(
+            None, version="v8.11", env={"LIVE_SIGNALS_DIR": str(abs_dir)}
+        )
+        self.assertEqual(env_path, abs_dir / "v811_alerts.jsonl")
+        rel_path = resolve_artifacts_jsonl(
+            None, version="v8.11", env={"LIVE_SIGNALS_DIR": "my_signals"}
+        )
+        self.assertEqual(rel_path, REPO_ROOT / "my_signals" / "v811_alerts.jsonl")
+        fallback = resolve_artifacts_jsonl(None, version="v8.8.1", env={})
+        self.assertEqual(fallback, DEFAULT_ARTIFACTS_DIR / "v881_alerts.jsonl")
+
     def test_normalize_version(self):
-        self.assertEqual(normalize_version("8.7"), "v8.7")
-        self.assertEqual(normalize_version("v88"), "v8.8")
-        self.assertEqual(normalize_version("v810"), "v8.10")
+        self.assertEqual(normalize_version("v881"), "v8.8.1")
+        self.assertEqual(normalize_version("8.8.1"), "v8.8.1")
+        self.assertEqual(normalize_version("v811"), "v8.11")
+        self.assertEqual(normalize_version("8.11"), "v8.11")
         with self.assertRaises(ValueError):
-            normalize_version("v8.9")
+            normalize_version("v8.8")
+        with self.assertRaises(ValueError):
+            normalize_version("v8.10")
+        with self.assertRaises(ValueError):
+            normalize_version("v8.7")
 
     def test_new_rows_skips_seen_identities(self):
         frame = pd.DataFrame([_signal_row(), _signal_row(instrument="NQ", nq_sw2_price=24810)])
@@ -309,45 +393,22 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(len(fresh), 1)
         self.assertEqual(fresh.iloc[0]["instrument"], "NQ")
 
-    def test_v87_reconstruct_overwrites_missing_scanner_levels(self):
-        row = _signal_row()
-        row = row.drop(labels=["entry_price", "stop_loss", "take_profit", "target_R"])
-        out = attach_levels(pd.DataFrame([row]), "v8.7")
-        self.assertEqual(out.iloc[0]["entry_price"], 6700.50)
-        self.assertEqual(out.iloc[0]["stop_loss"], 6689.00)  # 6694 - 5.0
-        self.assertEqual(out.iloc[0]["target_R"], 3.0)
-        self.assertEqual(out.iloc[0]["levels_source"], "reconstructed_v87_formula")
-
-    def test_v88_keeps_scanner_levels(self):
-        out = attach_levels(pd.DataFrame([_signal_row()]), "v8.8")
+    def test_v881_keeps_scanner_levels(self):
+        out = attach_levels(pd.DataFrame([_signal_row()]), "v8.8.1")
         self.assertEqual(out.iloc[0]["stop_loss"], 6689.00)
-        self.assertEqual(out.iloc[0]["levels_source"], "scanner_v88_oos")
-
-    def test_v88_module_is_tagged_oos_not_main(self):
-        root = Path(__file__).resolve().parents[1]  # live_scanners/
-        data = (root / "smt_scanner_v8_8.py").read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        self.assertEqual(digest, V88_OOS_SHA256)
-        scanner = load_scanner("v8.8")
+        self.assertEqual(out.iloc[0]["levels_source"], "scanner_v881")
+        scanner = load_scanner("v8.8.1")
         self.assertEqual(scanner.SMT_IN_FVG_CONFIRM_MINS, 1.0)
         self.assertTrue(hasattr(scanner, "fvg_window_is_contiguous"))
         self.assertTrue(hasattr(scanner, "merge_es_nq_1m"))
 
-    def test_v810_dual_confirm_does_not_alter_tagged_oos(self):
-        root = Path(__file__).resolve().parents[1]  # live_scanners/
-        v88 = (root / "smt_scanner_v8_8.py").read_text(encoding="utf-8")
-        v810 = (root / "smt_scanner_v8_10.py").read_text(encoding="utf-8")
-        self.assertIn(
-            "_last_smt_long_nq = None if _last_smt_long_es else detect_smt_v86",
-            v88,
-        )
-        self.assertNotIn("None if _last_smt_long_es else", v810)
-        self.assertNotIn("None if _last_smt_short_es else", v810)
-        out = attach_levels(pd.DataFrame([_signal_row()]), "v8.10")
-        self.assertEqual(out.iloc[0]["levels_source"], "scanner_v810_dual_confirm")
-        scanner = load_scanner("v8.10")
+    def test_v811_dual_confirm_keeps_scanner_levels(self):
+        out = attach_levels(pd.DataFrame([_signal_row()]), "v8.11")
+        self.assertEqual(out.iloc[0]["levels_source"], "scanner_v811")
+        scanner = load_scanner("v8.11")
         self.assertEqual(scanner.SMT_IN_FVG_CONFIRM_MINS, 1.0)
         self.assertEqual(scanner.SW1_PARALLEL_TOL_MINS, 0)
+        self.assertEqual(scanner.SW1_STALENESS_MINS, 90)
 
     def test_process_once_seeds_then_alerts_new(self):
         first = pd.DataFrame([_signal_row()])
@@ -367,7 +428,7 @@ class TestRunner(unittest.TestCase):
                 "jsonl_path": root / "alerts.jsonl",
             }
             s1 = process_once(
-                "v8.8",
+                "v8.8.1",
                 client=client,
                 scanner=scanner,
                 paths=paths,
@@ -394,7 +455,7 @@ class TestRunner(unittest.TestCase):
 
             with patch("live_scanners.relay.requests.post", fake_post):
                 s2 = process_once(
-                    "v8.8",
+                    "v8.8.1",
                     client=client,
                     scanner=scanner,
                     paths=paths,
@@ -409,8 +470,62 @@ class TestRunner(unittest.TestCase):
             lines = paths["jsonl_path"].read_text().strip().splitlines()
             self.assertEqual(len(lines), 1)
             payload = json.loads(lines[0])
-            self.assertEqual(payload["version"], "v8.8")
+            self.assertEqual(payload["version"], "v8.8.1")
             self.assertEqual(payload["instrument"], "NQ")
+
+    def test_process_once_appends_artifacts_jsonl_and_csv(self):
+        scanner = FakeScanner(pd.DataFrame([_signal_row()]))
+        client = StubClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = {
+                "bars_dir": root / "bars",
+                "state_path": root / "seen.json",
+                "jsonl_path": root / "state_alerts.jsonl",
+            }
+            artifacts = root / "perm" / "v881_alerts.jsonl"
+            csv_path = artifacts_csv_path(artifacts)
+            (root / "seen.json").write_text("[]\n")
+            process_once(
+                "v8.8.1",
+                client=client,
+                scanner=scanner,
+                paths=paths,
+                seed_seen=False,
+                webhook_urls=[],
+                echo=False,
+                artifacts_jsonl=artifacts,
+            )
+            self.assertTrue(artifacts.is_file())
+            self.assertTrue(csv_path.is_file())
+            self.assertEqual(len(artifacts.read_text().strip().splitlines()), 1)
+            first_csv = csv_path.read_text(encoding="utf-8")
+            self.assertEqual(len(first_csv.strip().splitlines()), 2)
+            scanner.frame = pd.DataFrame(
+                [
+                    _signal_row(),
+                    _signal_row(
+                        instrument="NQ",
+                        sw2_conf_time=pd.Timestamp("2026-09-29 13:40:00-04:00"),
+                    ),
+                ]
+            )
+            process_once(
+                "v8.8.1",
+                client=client,
+                scanner=scanner,
+                paths=paths,
+                seed_seen=False,
+                webhook_urls=[],
+                echo=False,
+                artifacts_jsonl=artifacts,
+            )
+            self.assertEqual(len(artifacts.read_text().strip().splitlines()), 2)
+            csv_lines = csv_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(csv_lines), 3)
+            self.assertTrue(csv_lines[0].startswith("relayed_at,version,entry_type"))
+            self.assertIn("NQ", csv_lines[2])
+            self.assertIn("v8.8.1", csv_lines[1])
 
     def test_process_once_does_not_slack_when_no_new_signal(self):
         scanner = FakeScanner(pd.DataFrame([_signal_row()]))
@@ -435,7 +550,7 @@ class TestRunner(unittest.TestCase):
             }
             with patch("live_scanners.relay.requests.post", fake_post):
                 process_once(
-                    "v8.7",
+                    "v8.8.1",
                     client=client,
                     scanner=scanner,
                     paths=paths,
@@ -444,7 +559,7 @@ class TestRunner(unittest.TestCase):
                     echo=False,
                 )
                 again = process_once(
-                    "v8.7",
+                    "v8.8.1",
                     client=client,
                     scanner=scanner,
                     paths=paths,
@@ -469,7 +584,7 @@ class TestRunner(unittest.TestCase):
                 "jsonl_path": root / "alerts.jsonl",
             }
             first = process_once(
-                "v8.8",
+                "v8.8.1",
                 client=client,
                 scanner=scanner,
                 paths=paths,
@@ -478,7 +593,7 @@ class TestRunner(unittest.TestCase):
                 echo=False,
             )
             skipped = process_once(
-                "v8.8",
+                "v8.8.1",
                 client=client,
                 scanner=scanner,
                 paths=paths,
@@ -578,7 +693,7 @@ class TestRunner(unittest.TestCase):
                 lambda *a, **k: {"ES": "MES", "NQ": "MNQ"},
             ):
                 loop(
-                    "v8.8",
+                    "v8.8.1",
                     client=StubClient(),
                     scanner=FakeScanner(pd.DataFrame()),
                     max_polls=2,
@@ -587,6 +702,134 @@ class TestRunner(unittest.TestCase):
                     webhook_urls=[],
                 )
         self.assertEqual(sleeps, [])
+
+    def test_loop_posts_restart_notice_on_start(self):
+        posted = []
+
+        def fake_post(url, json=None, timeout=None):
+            posted.append(json)
+
+            class Resp:
+                status_code = 200
+                text = "ok"
+
+            return Resp()
+
+        summary = {
+            "last_bar_utc": "2026-09-29T14:31:00+00:00",
+            "skipped": False,
+            "es_bars": 11,
+            "nq_bars": 11,
+            "n_signals": 0,
+            "n_new": 0,
+            "reason": "scanned",
+        }
+        now = datetime(2026, 9, 29, 14, 32, 10, tzinfo=UTC)
+        with patch("live_scanners.runner.process_once", lambda *a, **k: summary):
+            with patch(
+                "live_scanners.runner.resolve_contracts_once",
+                lambda *a, **k: {"ES": "MES", "NQ": "MNQ"},
+            ):
+                with patch("live_scanners.relay.requests.post", fake_post):
+                    loop(
+                        "v8.11",
+                        client=StubClient(),
+                        scanner=FakeScanner(pd.DataFrame()),
+                        max_polls=1,
+                        sleep_fn=lambda *_: None,
+                        now_fn=lambda: now,
+                        webhook_urls=["https://hooks.example/x"],
+                    )
+        self.assertEqual(len(posted), 1)
+        self.assertIn("[v8.11] scanner restarted", posted[0]["text"])
+        self.assertEqual(posted[0]["username"], "SMT v8.11")
+
+    def test_loop_survives_restart_notice_failure(self):
+        def failing_post(url, json=None, timeout=None):
+            raise ConnectionError("slack unreachable")
+
+        summary = {
+            "last_bar_utc": "2026-09-29T14:31:00+00:00",
+            "skipped": False,
+            "es_bars": 11,
+            "nq_bars": 11,
+            "n_signals": 0,
+            "n_new": 0,
+            "reason": "scanned",
+        }
+        polls = []
+        now = datetime(2026, 9, 29, 14, 32, 10, tzinfo=UTC)
+
+        def fake_process_once(*a, **k):
+            polls.append(1)
+            return summary
+
+        with patch("live_scanners.runner.process_once", fake_process_once):
+            with patch(
+                "live_scanners.runner.resolve_contracts_once",
+                lambda *a, **k: {"ES": "MES", "NQ": "MNQ"},
+            ):
+                with patch("live_scanners.relay.requests.post", failing_post):
+                    loop(
+                        "v8.11",
+                        client=StubClient(),
+                        scanner=FakeScanner(pd.DataFrame()),
+                        max_polls=1,
+                        sleep_fn=lambda *_: None,
+                        now_fn=lambda: now,
+                        webhook_urls=["https://hooks.example/x"],
+                    )
+        self.assertEqual(len(polls), 1)
+
+    def test_process_once_saves_signal_when_slack_fails(self):
+        scanner = FakeScanner(pd.DataFrame([_signal_row()]))
+        client = StubClient()
+        calls = []
+
+        def failing_post(url, json=None, timeout=None):
+            calls.append(json)
+            raise ConnectionError("slack unreachable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = {
+                "bars_dir": root / "bars",
+                "state_path": root / "seen.json",
+                "jsonl_path": root / "state_alerts.jsonl",
+            }
+            artifacts = root / "perm" / "v881_alerts.jsonl"
+            (root / "seen.json").write_text("[]\n")
+            with patch("live_scanners.relay.requests.post", failing_post):
+                summary = process_once(
+                    "v8.8.1",
+                    client=client,
+                    scanner=scanner,
+                    paths=paths,
+                    seed_seen=False,
+                    webhook_urls=["https://hooks.example/x"],
+                    echo=False,
+                    artifacts_jsonl=artifacts,
+                )
+                # A retry must not re-log or re-post the same signal.
+                again = process_once(
+                    "v8.8.1",
+                    client=client,
+                    scanner=scanner,
+                    paths=paths,
+                    seed_seen=False,
+                    webhook_urls=["https://hooks.example/x"],
+                    echo=False,
+                    artifacts_jsonl=artifacts,
+                )
+            self.assertEqual(summary["n_new"], 1)
+            self.assertEqual(again["n_new"], 0)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(artifacts.read_text().strip().splitlines()), 1)
+            self.assertEqual(
+                len(artifacts_csv_path(artifacts).read_text(encoding="utf-8").strip().splitlines()), 2
+            )
+            self.assertEqual(len(paths["jsonl_path"].read_text().strip().splitlines()), 1)
+            self.assertEqual(len(json.loads(paths["state_path"].read_text())), 1)
 
     def test_merge_ohlc_overlap_keeps_fresh(self):
         cached = pd.DataFrame(

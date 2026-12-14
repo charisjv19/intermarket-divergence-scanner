@@ -1,14 +1,76 @@
 """
-SMT Setup Scanner v8.7
-Changes from v8.6:
+SMT Setup Scanner v8.8.1
+Base: frozen OOS v8.8 (tag v8.8, SHA256 6d3580fb...), unchanged except for two look-ahead fixes (2026-12-02).
+v8.8 itself is NOT modified.
+  [LA1] FVG_AFTER_SMT signal time. fvg_bar is the MIDDLE bar (j) of the
+        3-bar FVG window; the gap only exists once bar j+1 closes. The base
+        stamped smt_time at bar j and ran the 15m/5m filters as of bar j.
+        Now smt_time is bar j+1 (the bar that completes the gap) and the
+        filters run as of that bar's close. fvg_bar is still bar j (the
+        fill simulator places the limit at fvg_bar + 2 min).
+  [LA2] 15m macro bias and 5m SMT confluence used left-labelled bars with
+        `et < signal_et`, which includes the still-forming 15m / 5m bar
+        (up to 14 minutes of future prices). Now only bars that have fully
+        closed by the decision time are used: bar_start + bar_length <=
+        decision_time, where decision_time = signal bar start + 1 minute
+        (the close of the 1-minute bar the signal is known on). Applies to
+        SMT_IN_FVG and FVG_AFTER_SMT. New column: decision_time.
+
+No thresholds or other logic changed.
+
+--- frozen OOS v8.8 (tag v8.8, SHA256 6d3580fb...) docstring follows ---
+
+SMT Setup Scanner v8.8  (audit Sep 2026 — SMT_FVG_Strategy_Audit_Sep2026)
+Base: v8.7. Logic is unchanged except for the audit fixes noted below.
+
+v8.8 scope is audit defects S1, S2, S3, S11 ONLY. No threshold changes
+(ES_FVG_MIN / NQ_FVG_MIN or any other threshold) — threshold review is
+deferred until after the May–June out-of-sample test.
+
+Fixes applied in this file:
+  - [S1] Session-aware sw1 walk-back. detect_smt_v86() now restricts the
+    same-day swing pool to swings in the SAME trading session as the signal,
+    so an afternoon signal can no longer pull its sw1 from the morning session
+    of the same calendar day. Previously the pool was scoped by calendar date
+    only.
+  - [S3] Exact sw1 parallel match. SW1_PARALLEL_TOL_MINS changed from 2 to 0,
+    so the failing-instrument sw1 must occur on the SAME bar as the
+    confirming-instrument sw1 (zero tolerance), matching the sw2 alignment
+    (MAX_SW_TIME_GAP_MINS = 0) and the structural-correctness invariant.
+  - [S2] Entry / stop / target protocol. SMT_IN_FVG now takes a MARKET entry at
+    the close of the sw2 confirmation bar (sw2 bar + 1), decoupled from any
+    post-SMT FVG. Pre-FVG membership is checked at the confirmation-bar
+    close (sw2 + 1), not the outer-loop bar. smt_time is that same
+    confirmation-bar timestamp, not the later scan bar i. SMT_IN_FVG
+    confirmation must be exactly 1 minute after sw2_conf_time (elapsed
+    timestamp). Any other gap is a session boundary: reject SMT_IN_FVG
+    outright, no FVG_AFTER_SMT fallback. FVG_AFTER_SMT is not gated by
+    that confirmation rule; its clock is the FVG-formation bar.
+    find_fvg 3-bar windows (j-1, j, j+1) must be consecutive 1-minute
+    bars; a session-gap triplet is rejected, not used as a 50% entry.
+    fvg_in_session() uses the same SESSION_CUTOFF_MINS window as
+    classify_bar() for FVG_AFTER_SMT / find_fvg. SMT_IN_FVG pre-FVG
+    membership also accepts a pre-session-formed FVG (07:30–08:00 /
+    12:30–13:00). combined_15m_bias and smt5m_status are evaluated
+    as of the confirmation clock (sw2+1 min for SMT_IN_FVG; FVG bar
+    for FVG_AFTER_SMT), not the outer scan bar i.
+    ES/NQ 1m bars are inner-joined on timestamp; a minute missing on
+    either side is dropped from both, never filled. 5m/15m resample
+    uses that same intersection.
+    SL is just outside that FVG
+    (LONG: pre_fvg_low - buffer / SHORT: pre_fvg_high + buffer), then
+    floored at the 20-tick (ES) / 40-tick (NQ) minimum. TP = 1.5R.
+    FVG_AFTER_SMT keeps its 50% limit entry but now also emits an SL (beyond the
+    most recent swing whose timestamp is strictly before the FVG bar, looked up
+    on the FVG-bar swing-history snapshot — not the outer scan bar i) and
+    TP = 3R.
+    New output columns: entry_price, stop_loss, take_profit, target_R.
+
+Pending (not yet implemented in this file): S11 (emit smt5m_prices).
+
+Inherited from v8.7:
   1. Dedup by sw2_time (not 30-min bucket).
-     - Once an SMT with a given (sw2_time, direction, instrument) has
-       generated a signal, it cannot generate another one. This prevents
-       the same SMT setup from spawning signals in consecutive 30-min
-       buckets.
   2. FVG search starts from sw2_time + 1 (not signal_time + 1).
-     - Earlier signals were missing FVGs that formed between sw2
-       confirmation and the bar where the signal actually fired.
   3. ES_FVG_MIN lowered to 0.5pt (was 1.0pt) per Feb 25 review.
 """
 
@@ -34,10 +96,35 @@ PRE_SESSION_LOOKBACK_MINS = 30
 PRIOR_SWING_LOOKBACK    = 20
 SW2_STALENESS_MINS_1M   = 120
 SW2_STALENESS_BARS_5M   = 36
+# sdf keeps session + pre_session bars only. Consecutive sdf indices are
+# not always consecutive 1-minute bars: NY Afternoon session ends at 14:29
+# (15:00 minus SESSION_CUTOFF_MINS), and the next sdf row is next day's
+# 07:30 pre_session. SMT_IN_FVG confirmation is the true next 1-minute
+# bar after sw2 — not idx+1 with a gap ceiling. FVG_AFTER_SMT does not
+# use this gate.
+SMT_IN_FVG_CONFIRM_MINS = 1.0
+MAX_CONF_GAP_MINS       = SMT_IN_FVG_CONFIRM_MINS  # alias: exact 1 minute, not a 5-min ceiling
 
 # [v8.6] Multi-sw2 candidate consideration
 SW2_CANDIDATES          = 5      # last N swings to consider as sw2
-SW1_PARALLEL_TOL_MINS   = 2      # parallel sw1 timestamp tolerance on failing inst
+SW1_PARALLEL_TOL_MINS   = 0      # [v8.8 / S3] exact match only — no minute tolerance
+
+# [v8.8 / S2] Entry, stop-loss and take-profit protocol
+ES_TICK_SIZE            = 0.25   # index points per tick (MES/ES)
+NQ_TICK_SIZE            = 0.25   # index points per tick (MNQ/NQ)
+# SMT_IN_FVG: MARKET entry at the sw2 confirmation-bar close; SL just outside
+# the pre-existing FVG that close sits in, then floored at the shared min-stop.
+SMT_IN_FVG_TP_R         = 1.5    # take-profit multiple for SMT_IN_FVG (per audit)
+ES_SMT_IN_FVG_SL_BUFFER = 1.0    # points beyond the FVG edge (ES)
+NQ_SMT_IN_FVG_SL_BUFFER = 3.0    # points beyond the FVG edge (NQ)
+# FVG_AFTER_SMT: LIMIT entry at 50% of the post-SMT FVG; SL beyond the swing that
+# preceded the FVG, floored at a minimum stop size; TP at a fixed R multiple.
+FVG_AFTER_SMT_TP_R      = 3.0    # take-profit multiple for FVG_AFTER_SMT
+ES_FVG_SL_BUFFER        = 2.0    # points beyond the prior swing (ES)
+NQ_FVG_SL_BUFFER        = 8.0    # points beyond the prior swing (NQ)
+# Shared minimum stop — applied to BOTH SMT_IN_FVG and FVG_AFTER_SMT.
+ES_MIN_SL_TICKS         = 20     # minimum SL distance (ES) = 20 * 0.25 = 5.0 pts
+NQ_MIN_SL_TICKS         = 40     # minimum SL distance (NQ) = 40 * 0.25 = 10.0 pts
 
 # [v8.3] 15m macro bias settings
 MACRO_SLOWING_THRESHOLD = 0.80
@@ -54,6 +141,25 @@ SESSIONS = [('NY Morning',8,0,10,30),('NY Afternoon',13,0,15,0)]
 
 
 # ── LOAD ──────────────────────────────────────────────────────────────────────
+def exclusive_bar_times(es_times, nq_times):
+    """Timestamps present on only one instrument. Empty pair = aligned."""
+    es_i = pd.DatetimeIndex(pd.to_datetime(es_times, utc=True)).unique()
+    nq_i = pd.DatetimeIndex(pd.to_datetime(nq_times, utc=True)).unique()
+    return es_i.difference(nq_i), nq_i.difference(es_i)
+
+
+def merge_es_nq_1m(es, nq):
+    """Strict inner join on UTC bar time. Missing minutes are dropped, never filled."""
+    merged = pd.merge(es, nq, on='time', how='inner', suffixes=('_es', '_nq'))
+    merged = merged.sort_values('time').reset_index(drop=True)
+    if merged[['close_es', 'close_nq']].isna().any().any():
+        raise ValueError(
+            'ES/NQ merge produced NaN closes; a missing-bar minute must be '
+            'dropped, not filled or assumed'
+        )
+    return merged
+
+
 def load(es_path, nq_path):
     es = pd.read_csv(es_path)
     nq = pd.read_csv(nq_path)
@@ -61,8 +167,7 @@ def load(es_path, nq_path):
         df['time']       = pd.to_datetime(df['time'], utc=True)
         df['Swing High'] = pd.to_numeric(df['Swing High'], errors='coerce').fillna(0)
         df['Swing Low']  = pd.to_numeric(df['Swing Low'],  errors='coerce').fillna(0)
-    merged = pd.merge(es, nq, on='time', suffixes=('_es','_nq'))
-    merged = merged.sort_values('time').reset_index(drop=True)
+    merged = merge_es_nq_1m(es, nq)
     merged['et']     = merged['time'].dt.tz_convert('America/New_York')
     merged['hour']   = merged['et'].dt.hour
     merged['minute'] = merged['et'].dt.minute
@@ -72,11 +177,15 @@ def load(es_path, nq_path):
 
 # ── [v8.3] RESAMPLE TO 15M AND [v8.4] 5M ─────────────────────────────────────
 def resample_to_15m_and_5m(es_path, nq_path):
-    """Build 15m and 5m OHLC bars for ES and NQ from the same 1m CSVs."""
+    """Build 15m and 5m OHLC bars for ES and NQ from the same 1m CSVs.
+
+    Resample only minutes present in BOTH instruments (same inner-join
+    rule as load()). A 1m hole is not filled before aggregation.
+    """
     def load_one(path):
         df = pd.read_csv(path)
         df['time'] = pd.to_datetime(df['time'], utc=True)
-        return df.sort_values('time').set_index('time')
+        return df.sort_values('time').drop_duplicates(subset='time').set_index('time')
 
     def resample(df, rule):
         ohlc = df[['open','high','low','close']].resample(
@@ -87,6 +196,9 @@ def resample_to_15m_and_5m(es_path, nq_path):
 
     es = load_one(es_path)
     nq = load_one(nq_path)
+    shared = es.index.intersection(nq.index)
+    es = es.loc[shared]
+    nq = nq.loc[shared]
     return resample(es, '15min'), resample(nq, '15min'), resample(es, '5min'), resample(nq, '5min')
 
 
@@ -139,8 +251,9 @@ def check_5m_smt_confluence(es5, nq5, signal_et, trade_direction):
     alignment (within 1 bar). Then walk back through up to 20 prior 5m swings
     to find first wick break. If ES confirms and NQ fails (or vice versa) → SMT.
     """
-    es_win = es5[es5['et'] < signal_et].tail(SMT_5M_LOOKBACK_BARS).reset_index(drop=True)
-    nq_win = nq5[nq5['et'] < signal_et].tail(SMT_5M_LOOKBACK_BARS).reset_index(drop=True)
+    # [LA2] only 5m bars fully closed by signal_et (the decision time)
+    es_win = es5[es5['et'] + pd.Timedelta(minutes=5) <= signal_et].tail(SMT_5M_LOOKBACK_BARS).reset_index(drop=True)
+    nq_win = nq5[nq5['et'] + pd.Timedelta(minutes=5) <= signal_et].tail(SMT_5M_LOOKBACK_BARS).reset_index(drop=True)
 
     if len(es_win) < 5 or len(nq_win) < 5:
         return {'status':'none','smt_time':None,'smt_prices':None,'detail':'not enough 5m bars'}
@@ -222,11 +335,34 @@ def classify_bar(hour, minute):
     return None, None
 
 def fvg_in_session(et):
-    t = et.hour*60+et.minute
-    for name,sh,sm,eh,em in SESSIONS:
-        if sh*60+sm<=t<eh*60+em:
-            return True
-    return False
+    """True iff this bar is a classify_bar() session bar (cutoff applied)."""
+    return classify_bar(et.hour, et.minute)[0] == 'session'
+
+
+def fvg_in_session_or_pre_session(et):
+    """True iff this bar is in sdf: session or pre_session.
+
+    SMT_IN_FVG pre-FVG membership allows a gap that formed in
+    pre-session (07:30–08:00 / 12:30–13:00). FVG_AFTER_SMT / find_fvg
+    still require fvg_in_session() (session only).
+    """
+    return classify_bar(et.hour, et.minute)[0] in ('session', 'pre_session')
+
+
+def fvg_window_is_contiguous(sdf, j):
+    """
+    True iff sdf bars j-1, j, j+1 are consecutive 1-minute clocks.
+    sdf is session+pre_session only, so consecutive indices can jump
+    14:29 → next 07:30. A 3-bar FVG must not span that gap.
+    """
+    if j < 1 or j + 1 >= len(sdf):
+        return False
+    t0 = pd.Timestamp(sdf.iloc[j - 1]['et'])
+    t1 = pd.Timestamp(sdf.iloc[j]['et'])
+    t2 = pd.Timestamp(sdf.iloc[j + 1]['et'])
+    g01 = (t1 - t0).total_seconds() / 60.0
+    g12 = (t2 - t1).total_seconds() / 60.0
+    return g01 == 1.0 and g12 == 1.0
 
 
 # ── [v8.3] 15m MACRO BIAS ENGINE ─────────────────────────────────────────────
@@ -323,8 +459,9 @@ def get_15m_macro_bias(es15, nq15, signal_et):
     Reads only 15m bars closed strictly BEFORE signal_et.
     Combined bias requires both ES and NQ to agree directionally.
     """
-    es_win = es15[es15['et'] < signal_et].tail(MACRO_LOOKBACK_BARS_15M)
-    nq_win = nq15[nq15['et'] < signal_et].tail(MACRO_LOOKBACK_BARS_15M)
+    # [LA2] only 15m bars fully closed by signal_et (the decision time)
+    es_win = es15[es15['et'] + pd.Timedelta(minutes=15) <= signal_et].tail(MACRO_LOOKBACK_BARS_15M)
+    nq_win = nq15[nq15['et'] + pd.Timedelta(minutes=15) <= signal_et].tail(MACRO_LOOKBACK_BARS_15M)
 
     if es_win.empty or nq_win.empty:
         return 'UNCLEAR', 'UNCLEAR', 'UNCLEAR', 'no data'
@@ -359,6 +496,19 @@ def get_15m_macro_bias(es15, nq15, signal_et):
 
 
 # ── [v8.5] SWING HISTORY (FULL) ─────────────────────────────────────────────
+def prior_swing_before_timestamp(swing_hist, fvg_time):
+    """Most recent swing whose timestamp is strictly before fvg_time.
+
+    Used for FVG_AFTER_SMT SL. Compare timestamps, not positional sdf
+    indices from a later scan-bar snapshot.
+    """
+    fvg_ts = pd.Timestamp(fvg_time)
+    for s in reversed(swing_hist):
+        if pd.Timestamp(s[2]) < fvg_ts:
+            return s
+    return None
+
+
 def get_swing_history(flags, prices, indices, timestamps):
     """
     Returns a list of accumulated swing history at each bar:
@@ -465,12 +615,20 @@ def detect_smt_v86(conf_hist, fail_hist, current_et, direction):
         return None
 
     sig_date = current_et.date()
+    sig_session = classify_bar(current_et.hour, current_et.minute)[1]
 
-    # Build same-day conf history by walking backwards (much faster than list comp)
+    # Build same-SESSION conf history by walking backwards (much faster than list comp).
+    # [v8.8 S1] Restrict the walk-back to the same trading session as the signal, not
+    # just the same calendar date. Without this, an afternoon signal can pull its sw1
+    # from the morning session of the same day (audit Sep 2026, defect S1). Swings from
+    # a different session on the same date are skipped; the date change still stops the
+    # walk-back entirely.
     same_day_conf = []
     for s in reversed(conf_hist):
         if s[2].date() != sig_date:
             break
+        if classify_bar(s[2].hour, s[2].minute)[1] != sig_session:
+            continue
         same_day_conf.append(s)
     same_day_conf.reverse()  # back to chronological order
 
@@ -564,6 +722,92 @@ def timestamps_aligned(t1, t2):
     return abs((pd.Timestamp(t1)-pd.Timestamp(t2)).total_seconds())/60 <= MAX_SW_TIME_GAP_MINS
 
 
+def confirmation_gap_minutes(sw2_time, conf_time):
+    """Minutes from the swing-flag bar to the sdf row used as confirmation."""
+    return (pd.Timestamp(conf_time) - pd.Timestamp(sw2_time)).total_seconds() / 60.0
+
+
+def confirmation_bar_is_contiguous(sw2_time, conf_time, max_gap_mins=None):
+    """True iff confirmation is exactly 1 minute after sw2 (SMT_IN_FVG only).
+
+    max_gap_mins is accepted for call-site compatibility but ignored: a 2–5
+    minute hole is not the true next bar.
+    """
+    gap = confirmation_gap_minutes(sw2_time, conf_time)
+    return abs(gap - SMT_IN_FVG_CONFIRM_MINS) < 1e-9
+
+
+def check_sw2_confirmation_gap(signals, max_gap_mins=None):
+    """
+    Piece 3 / regression: every SMT_IN_FVG row's smt_time must be exactly
+    1 minute after sw2_conf_time. FVG_AFTER_SMT is not on this clock.
+    Empty list = pass.
+    """
+    if signals is None or getattr(signals, 'empty', True):
+        return []
+    missing = [c for c in ('smt_time', 'sw2_conf_time') if c not in signals.columns]
+    if missing:
+        return [f"signal CSV missing {missing}; cannot check confirmation gap"]
+    rows = signals
+    if 'entry_type' in signals.columns:
+        rows = signals[signals['entry_type'] == 'SMT_IN_FVG']
+        if rows.empty:
+            return []
+    smt = pd.to_datetime(rows['smt_time'], utc=True)
+    sw2 = pd.to_datetime(rows['sw2_conf_time'], utc=True)
+    gap = (smt - sw2).dt.total_seconds() / 60.0
+    bad = (gap - SMT_IN_FVG_CONFIRM_MINS).abs() > 1e-9
+    n = int(bad.sum())
+    if not n:
+        return []
+    sample = rows.loc[bad, ['sw2_conf_time', 'smt_time']].head(3)
+    sample_txt = '; '.join(
+        f"sw2={r.sw2_conf_time} smt_time={r.smt_time}"
+        for r in sample.itertuples(index=False)
+    )
+    return [
+        f"{n} SMT_IN_FVG signals do not confirm exactly "
+        f"{SMT_IN_FVG_CONFIRM_MINS:g} min after sw2: {sample_txt}"
+    ]
+
+
+def check_fvg_windows_contiguous(signals, sdf):
+    """
+    Piece 3 / regression: every FVG_AFTER_SMT fvg_bar's 3-bar window on sdf
+    must be consecutive 1-minute bars. Empty list = pass.
+    """
+    if signals is None or getattr(signals, 'empty', True):
+        return []
+    if 'entry_type' not in signals.columns or 'fvg_bar' not in signals.columns:
+        return ["signal CSV missing entry_type/fvg_bar; cannot check FVG window"]
+    fvg_rows = signals[signals['entry_type'] == 'FVG_AFTER_SMT']
+    if fvg_rows.empty:
+        return []
+    sdf_et = pd.to_datetime(sdf['et'], utc=True)
+    fails = []
+    n_bad = 0
+    sample = []
+    for r in fvg_rows.itertuples(index=False):
+        fvg_et = pd.to_datetime(r.fvg_bar, utc=True)
+        hits = sdf.index[sdf_et == fvg_et]
+        if len(hits) == 0:
+            n_bad += 1
+            if len(sample) < 3:
+                sample.append(f"fvg_bar={r.fvg_bar} not in sdf")
+            continue
+        j = int(hits[0])
+        if not fvg_window_is_contiguous(sdf, j):
+            n_bad += 1
+            if len(sample) < 3:
+                sample.append(f"fvg_bar={r.fvg_bar}")
+    if not n_bad:
+        return []
+    return [
+        f"{n_bad} FVG_AFTER_SMT rows have a 3-bar window that is not "
+        f"consecutive 1-minute bars: {'; '.join(sample)}"
+    ]
+
+
 # ── [v8.2] STALENESS CHECK ────────────────────────────────────────────────────
 def sw1_is_fresh(t1, t2):
     """
@@ -576,14 +820,55 @@ def sw1_is_fresh(t1, t2):
     return gap_mins <= STALENESS_LIMIT_MINS
 
 
+def min_stop_points(instrument):
+    """Minimum stop distance in index points (20 ticks ES / 40 ticks NQ)."""
+    if instrument == 'ES':
+        return ES_MIN_SL_TICKS * ES_TICK_SIZE
+    return NQ_MIN_SL_TICKS * NQ_TICK_SIZE
+
+
+def apply_min_stop(entry_price, stop_loss, direction, min_sl):
+    """Push the stop further from entry if risk is below the tick floor."""
+    risk = abs(entry_price - stop_loss)
+    if risk < min_sl:
+        if direction == 'LONG':
+            stop_loss = round(entry_price - min_sl, 2)
+        else:
+            stop_loss = round(entry_price + min_sl, 2)
+        risk = min_sl
+    return stop_loss, risk
+
+
+def compute_smt_in_fvg_stop(entry_price, pre_fvg_low, pre_fvg_high, direction,
+                            sl_buf, min_sl):
+    """
+    SMT_IN_FVG stop. Unconditionally just outside the pre-existing FVG:
+      LONG:  pre_fvg_low  - buffer
+      SHORT: pre_fvg_high + buffer
+    then floor at min_sl.
+
+    min()/max() selection between the FVG edge and entry is not needed:
+    entry_price is always inside [pre_fvg_low, pre_fvg_high] by construction,
+    because the pre-FVG membership check is anchored to the confirmation bar
+    (sw2_conf_idx + 1) and uses that bar's close.
+    """
+    if direction == 'LONG':
+        stop_loss = round(pre_fvg_low - sl_buf, 2)
+    else:
+        stop_loss = round(pre_fvg_high + sl_buf, 2)
+    return apply_min_stop(entry_price, stop_loss, direction, min_sl)
+
+
 # ── [v8.2] FIND PRE-EXISTING FVG (SMT_IN_FVG) → now returns limit at 50% ─────
 def find_preexisting_fvg(sdf, smt_idx, direction, instrument, lookback, current_price):
     """
-    Looks back for a pre-existing FVG that the current price is inside.
-    v8.2: entry_type is SMT_IN_FVG but entry is a LIMIT at 50% of a
-    post-SMT FVG (handled in main loop), not a market entry.
-    This function still identifies the pre-existing FVG for context/tagging,
-    but the actual entry FVG is found by find_fvg() after the SMT.
+    Looks back from smt_idx for a pre-existing FVG that current_price is inside.
+    Callers must pass the sw2 confirmation bar (sw2_conf_idx + 1) as smt_idx
+    and that bar's close as current_price, so membership matches the market entry.
+    The 3-bar window must be consecutive 1-minute bars (same rule as find_fvg).
+    The FVG middle bar may be session or pre_session — a pre-session-formed
+    gap is a valid SMT_IN_FVG membership match. Do not use fvg_in_session()
+    here (that cutoff is for FVG_AFTER_SMT formation only).
     """
     col_h = f'high_{instrument.lower()}'
     col_l = f'low_{instrument.lower()}'
@@ -594,6 +879,10 @@ def find_preexisting_fvg(sdf, smt_idx, direction, instrument, lookback, current_
     # search backwards — we want the most recent pre-existing FVG
     for j in range(smt_idx-1, start, -1):
         if j-1 < 0 or j+1 >= len(sdf): continue
+        if not fvg_window_is_contiguous(sdf, j):
+            continue
+        if not fvg_in_session_or_pre_session(sdf.iloc[j]['et']):
+            continue
         ph = sdf.iloc[j-1][col_h]; pl = sdf.iloc[j-1][col_l]
         nh = sdf.iloc[j+1][col_h]; nl = sdf.iloc[j+1][col_l]
 
@@ -633,6 +922,8 @@ def find_fvg(sdf, start_idx, direction, instrument, lookahead, swept_extreme):
     This prevents the scanner from skipping a valid early FVG in favor of
     a later one that happens to appear first in the iteration.
     All valid FVGs are collected, then we return the earliest one.
+    Each 3-bar window (j-1, j, j+1) must be consecutive 1-minute bars;
+    a session-gap triplet is rejected entirely.
     """
     col_h = f'high_{instrument.lower()}'
     col_l = f'low_{instrument.lower()}'
@@ -643,6 +934,8 @@ def find_fvg(sdf, start_idx, direction, instrument, lookahead, swept_extreme):
     candidates = []
 
     for j in range(start_idx+1, end+1):
+        if not fvg_window_is_contiguous(sdf, j):
+            continue
         ph = sdf.iloc[j-1][col_h]; pl = sdf.iloc[j-1][col_l]
         nh = sdf.iloc[j+1][col_h]; nl = sdf.iloc[j+1][col_l]
 
@@ -656,6 +949,7 @@ def find_fvg(sdf, start_idx, direction, instrument, lookahead, swept_extreme):
                 candidates.append(dict(
                     fvg_found=True,
                     fvg_bar=sdf.iloc[j]['et'],
+                    fvg_bar_idx=j,
                     fvg_low=lo,
                     fvg_high=hi,
                     entry_50=round(mid, 2),
@@ -673,6 +967,7 @@ def find_fvg(sdf, start_idx, direction, instrument, lookahead, swept_extreme):
                 candidates.append(dict(
                     fvg_found=True,
                     fvg_bar=sdf.iloc[j]['et'],
+                    fvg_bar_idx=j,
                     fvg_low=lo,
                     fvg_high=hi,
                     entry_50=round(mid, 2),
@@ -832,86 +1127,157 @@ def run(es_path, nq_path):
         _last_sh_e_len = len(sh_e_hist); _last_sl_e_len = len(sl_e_hist)
         _last_sh_n_len = len(sh_n_hist); _last_sl_n_len = len(sl_n_hist)
 
-        # ── [v8.3] 15M MACRO FILTER + FVG SEARCH ──────────────────────────────
-        # Compute macro bias ONCE per 15-min bucket (bias only changes when new 15m bar closes)
-        if candidates:
-            bucket_key = row['et'].floor('15min')
+        for c in candidates:
+            direction = c['direction']
+            instr     = c['instrument']
+            instr_l   = instr.lower()
+
+            # SMT_IN_FVG confirmation is the true next 1-minute bar after sw2.
+            # FVG_AFTER_SMT does not use this gate — it searches from sw2 with
+            # FVG_LOOKAHEAD. A failed SMT_IN_FVG confirmation is not a fallback
+            # into FVG_AFTER_SMT; FVG_AFTER_SMT is its own path when there is
+            # no valid 1-minute confirmation + pre-FVG membership.
+            conf_bar_idx = c['sw2_conf_idx'] + 1
+            conf_row = None
+            conf_ok = False
+            if conf_bar_idx < len(sdf):
+                conf_row = sdf.iloc[conf_bar_idx]
+                conf_ok = confirmation_bar_is_contiguous(
+                    c['sw2_conf_time'], conf_row['et']
+                )
+
+            pre_fvg = None
+            if conf_ok:
+                entry_price = round(float(conf_row[f'close_{instr_l}']), 2)
+                pre_fvg = find_preexisting_fvg(
+                    sdf, conf_bar_idx, direction, instr, PRE_FVG_LOOKBACK, entry_price
+                )
+            elif conf_row is not None:
+                stale_filtered += 1  # SMT_IN_FVG only: next bar is not +1 minute
+
+            if pre_fvg:
+                # ── [v8.8 S2] SMT_IN_FVG ──────────────────────────────────────
+                # MARKET entry at the confirmation-bar close. SL just outside
+                # the pre-existing FVG that close sits in, floored at the
+                # shared 20/40-tick minimum. A post-SMT FVG is NOT required.
+                entry_type = 'SMT_IN_FVG'
+                sl_buf = ES_SMT_IN_FVG_SL_BUFFER if instr == 'ES' else NQ_SMT_IN_FVG_SL_BUFFER
+                min_sl = min_stop_points(instr)
+                stop_loss, risk = compute_smt_in_fvg_stop(
+                    entry_price,
+                    pre_fvg['pre_fvg_low'],
+                    pre_fvg['pre_fvg_high'],
+                    direction,
+                    sl_buf,
+                    min_sl,
+                )
+                target_R    = SMT_IN_FVG_TP_R
+                take_profit = round(entry_price + target_R * risk, 2) if direction == 'LONG' \
+                              else round(entry_price - target_R * risk, 2)
+                fvg = None
+                clock_row = conf_row
+            else:
+                # ── FVG_AFTER_SMT ─────────────────────────────────────────────
+                # LIMIT entry at 50% of the post-SMT FVG. Not constrained by
+                # SMT_IN_FVG's sw2+1 confirmation bar. [v8.8 S2] SL is
+                # placed beyond the swing that formed just before the FVG (a swing low
+                # for LONG, a swing high for SHORT), floored at the minimum stop size;
+                # TP at FVG_AFTER_SMT_TP_R.
+                entry_type = 'FVG_AFTER_SMT'
+                fvg_start_idx = c.get('sw2_conf_idx', i)
+                fvg = find_fvg(
+                    sdf, fvg_start_idx, direction, instr,
+                    FVG_LOOKAHEAD, c['swept_extreme']
+                )
+                if not fvg.get('fvg_found'):
+                    continue  # no post-SMT FVG = no FVG_AFTER_SMT entry
+                entry_price = fvg['entry_50']
+
+                # Re-derive the prior swing at the FVG bar: snapshot as of
+                # that bar, most recent swing timestamp strictly before it.
+                # Do not reuse scan-bar i hist or compare positional sdf idx.
+                fvg_row = sdf.iloc[fvg['fvg_bar_idx']]
+                if instr == 'ES':
+                    hist_col = 'sl_es_hist' if direction == 'LONG' else 'sh_es_hist'
+                else:
+                    hist_col = 'sl_nq_hist' if direction == 'LONG' else 'sh_nq_hist'
+                prior_swing = prior_swing_before_timestamp(
+                    fvg_row[hist_col], fvg_row['et']
+                )
+
+                sl_buf = ES_FVG_SL_BUFFER if instr == 'ES' else NQ_FVG_SL_BUFFER
+                min_sl = min_stop_points(instr)
+                if prior_swing is not None:
+                    if direction == 'LONG':
+                        stop_loss = round(prior_swing[0] - sl_buf, 2)
+                    else:
+                        stop_loss = round(prior_swing[0] + sl_buf, 2)
+                else:
+                    stop_loss = round(entry_price - min_sl, 2) if direction == 'LONG' \
+                                else round(entry_price + min_sl, 2)
+                stop_loss, risk = apply_min_stop(entry_price, stop_loss, direction, min_sl)
+                target_R    = FVG_AFTER_SMT_TP_R
+                take_profit = round(entry_price + target_R * risk, 2) if direction == 'LONG' \
+                              else round(entry_price - target_R * risk, 2)
+                # [LA1] the FVG exists only once bar j+1 closes; clock there.
+                clock_row = sdf.iloc[fvg['fvg_bar_idx'] + 1]
+
+            # 15m bias + 5m confluence as of the confirmation clock, not scan i.
+            # SMT_IN_FVG: sw2_conf_time + 1 minute. FVG_AFTER_SMT: FVG bar.
+            clock_et = clock_row['et']
+            # [LA2] decision is made at the close of the clock bar
+            decision_et = clock_et + pd.Timedelta(minutes=1)
+            bucket_key = pd.Timestamp(decision_et).floor('15min')
             if bucket_key in _macro_cache:
                 es_bias_15m, nq_bias_15m, combined_bias_15m, bias_detail = _macro_cache[bucket_key]
             else:
-                es_bias_15m, nq_bias_15m, combined_bias_15m, bias_detail = get_15m_macro_bias(es15, nq15, row['et'])
+                es_bias_15m, nq_bias_15m, combined_bias_15m, bias_detail = get_15m_macro_bias(
+                    es15, nq15, decision_et
+                )
                 _macro_cache[bucket_key] = (es_bias_15m, nq_bias_15m, combined_bias_15m, bias_detail)
-        else:
-            es_bias_15m, nq_bias_15m, combined_bias_15m, bias_detail = (None, None, None, None)
-
-        for c in candidates:
-            # [v8.3] Block unless combined bias agrees with trade direction
-            # Allowed: BULLISH / BULLISH (SLOWING) for LONG
-            # Allowed: BEARISH / BEARISH (SLOWING) for SHORT
-            # Blocked: TRANSITIONAL, CONFLICTED, UNCLEAR
-            expected_dir = 'BULLISH' if c['direction']=='LONG' else 'BEARISH'
+            expected_dir = 'BULLISH' if direction == 'LONG' else 'BEARISH'
             if expected_dir not in combined_bias_15m:
                 mac_filtered += 1
                 continue
 
-            # [v8.4] 5m SMT CONFLUENCE check (cached per 5-min bucket)
-            cache_key = (row['et'].floor('5min'), c['direction'])
+            cache_key = (pd.Timestamp(decision_et).floor('5min'), direction)
             if cache_key in _smt5m_cache:
                 smt5m = _smt5m_cache[cache_key]
             else:
-                smt5m = check_5m_smt_confluence(es5, nq5, row['et'], c['direction'])
+                smt5m = check_5m_smt_confluence(es5, nq5, decision_et, direction)
                 _smt5m_cache[cache_key] = smt5m
             if SMT_5M_MODE == 'strict':
-                # Strict mode: require agreeing 5m SMT
                 if smt5m['status'] != 'agree':
                     smt5m_filtered += 1
                     continue
             else:
-                # Lenient mode: block only on opposing or conflicted
-                if smt5m['status'] in ('oppose','conflicted'):
+                if smt5m['status'] in ('oppose', 'conflicted'):
                     smt5m_filtered += 1
                     continue
 
-            current_price = row[f"close_{c['instrument'].lower()}"]
-
-            # [v8.2] Check for pre-existing FVG (SMT_IN_FVG context tag)
-            # Then always look for a post-SMT FVG for the actual limit entry
-            pre_fvg = find_preexisting_fvg(
-                sdf, i, c['direction'], c['instrument'],
-                PRE_FVG_LOOKBACK, current_price
-            )
-
-            # Always find the post-SMT FVG for the limit entry
-            # [v8.7] FVG search starts from sw2 confirmation bar, not signal bar
-            fvg_start_idx = c.get('sw2_conf_idx', i)
-            fvg = find_fvg(
-                sdf, fvg_start_idx, c['direction'], c['instrument'],
-                FVG_LOOKAHEAD, c['swept_extreme']
-            )
-
-            if not fvg.get('fvg_found'):
-                continue  # no post-SMT FVG = no entry, no exceptions
-
-            # Determine signal type
-            if pre_fvg:
-                entry_type = 'SMT_IN_FVG'
-            else:
-                entry_type = 'FVG_AFTER_SMT'
-
+            # SMT_IN_FVG clock = confirmation bar (sw2 + 1 minute).
+            # FVG_AFTER_SMT clock = FVG-formation bar. Never the scan bar i.
             signal = {
-                'smt_time':   row['et'],
-                'date':       row['date'],
-                'session':    row['session'],
-                'es_close':   row['close_es'],
-                'nq_close':   row['close_nq'],
+                'smt_time':   clock_row['et'],
+                'decision_time': decision_et,   # [LA2] close of the smt_time bar
+                'date':       clock_row['date'],
+                'session':    clock_row['session'],
+                'es_close':   clock_row['close_es'],
+                'nq_close':   clock_row['close_nq'],
                 **{k:v for k,v in c.items() if k not in ('swept_extreme','sw2_conf_idx')},
-                'fvg_found':  fvg['fvg_found'],
-                'fvg_bar':    fvg['fvg_bar'],
-                'fvg_low':    fvg['fvg_low'],
-                'fvg_high':   fvg['fvg_high'],
-                'entry_50':   fvg['entry_50'],
-                'fvg_size':   fvg['fvg_size'],
                 'entry_type': entry_type,
+                # [v8.8 S2] entry / stop / target
+                'entry_price': entry_price,
+                'stop_loss':   stop_loss,
+                'take_profit': take_profit,
+                'target_R':    target_R,
+                # post-SMT FVG context (FVG_AFTER_SMT only; None for SMT_IN_FVG)
+                'fvg_found':  bool(fvg),
+                'fvg_bar':    fvg['fvg_bar']  if fvg else None,
+                'fvg_low':    fvg['fvg_low']  if fvg else None,
+                'fvg_high':   fvg['fvg_high'] if fvg else None,
+                'entry_50':   fvg['entry_50'] if fvg else None,
+                'fvg_size':   fvg['fvg_size'] if fvg else None,
                 # [v8.3] 15m macro bias state at the moment of the signal
                 'es_15m_bias':       es_bias_15m,
                 'nq_15m_bias':       nq_bias_15m,
@@ -921,7 +1287,7 @@ def run(es_path, nq_path):
                 'smt5m_status':      smt5m['status'],
                 'smt5m_time':        smt5m['smt_time'],
                 'smt5m_prices':      smt5m['smt_prices'],
-                # pre-existing FVG context (None if not SMT_IN_FVG)
+                # pre-existing FVG context (SMT_IN_FVG only)
                 'pre_fvg_bar':  pre_fvg['pre_fvg_bar']  if pre_fvg else None,
                 'pre_fvg_low':  pre_fvg['pre_fvg_low']  if pre_fvg else None,
                 'pre_fvg_high': pre_fvg['pre_fvg_high'] if pre_fvg else None,
@@ -935,12 +1301,15 @@ def run(es_path, nq_path):
               f"Stale: {stale_filtered} | 5m SMT filtered: {smt5m_filtered}")
         return out, ts_filtered, mac_filtered, stale_filtered, smt5m_filtered
 
-    out = out[out['fvg_found']==True].copy()
+    # [v8.8 S2] SMT_IN_FVG is decoupled from the post-SMT FVG (market entry), so it
+    # legitimately has no post-SMT FVG. Require a post-SMT FVG only for FVG_AFTER_SMT.
+    out = out[(out['entry_type']=='SMT_IN_FVG') | (out['fvg_found']==True)].copy()
 
-    # FVG size filter
+    # FVG size filter — applies to FVG_AFTER_SMT only. The SMT_IN_FVG gap was already
+    # size-checked inside find_preexisting_fvg().
     es_mask = (out['instrument']=='ES') & (out['fvg_size']>=ES_FVG_MIN) & (out['fvg_size']<=ES_FVG_MAX)
     nq_mask = (out['instrument']=='NQ') & (out['fvg_size']>=NQ_FVG_MIN) & (out['fvg_size']<=NQ_FVG_MAX)
-    out = out[es_mask|nq_mask].copy()
+    out = out[(out['entry_type']=='SMT_IN_FVG') | es_mask | nq_mask].copy()
 
     out = out.sort_values('smt_time').reset_index(drop=True)
 
@@ -960,12 +1329,13 @@ def run(es_path, nq_path):
 
 # ── ENTRY POINT ───────────────────────────────────────────────────────────────
 if __name__ == '__main__':
-    print("SMT Scanner v8.7")
+    print("SMT Scanner v8.8.1 (frozen OOS v8.8 (tag v8.8, SHA256 6d3580fb...) + look-ahead fixes LA1, LA2)")
     print("="*60)
     print(f"SMT detection:    multi-sw2 walk-back + parallel sw1")
     print(f"sw2 candidates:   last {SW2_CANDIDATES} swings (same day)")
     print(f"Parallel sw1 tol: {SW1_PARALLEL_TOL_MINS} mins")
     print(f"sw2 staleness:    {SW2_STALENESS_MINS_1M} mins (1m) / {SW2_STALENESS_BARS_5M} bars (5m)")
+    print(f"SMT_IN_FVG confirm: exactly {SMT_IN_FVG_CONFIRM_MINS:g} min after sw2 (not FVG_AFTER_SMT)")
     print(f"Dedup:            by sw2_conf_time (not 30-min bucket)  [v8.7]")
     print(f"FVG search from:  sw2 confirmation bar (not signal bar)  [v8.7]")
     print(f"ES_FVG_MIN:       {ES_FVG_MIN}pt  [v8.7 lowered from 1.0]")
@@ -988,7 +1358,7 @@ if __name__ == '__main__':
         print(f"\nBy entry type:\n{results['entry_type'].value_counts().to_string()}")
         print(f"\nBy 15m bias:\n{results['combined_15m_bias'].value_counts().to_string()}")
         print(f"\nBy 5m SMT status:\n{results['smt5m_status'].value_counts().to_string()}")
-        out_path = '/mnt/user-data/outputs/smt_signals_v8_7.csv'
+        out_path = '/mnt/user-data/outputs/smt_signals_v8_8_1.csv'
         results.to_csv(out_path, index=False)
         print(f"\nSaved → {out_path}")
     else:

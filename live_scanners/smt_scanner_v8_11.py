@@ -1,4 +1,25 @@
 """
+SMT Setup Scanner v8.11
+Base: v8.10 (dual-confirm + 90-minute sw1 staleness), unchanged except for two look-ahead fixes (2026-12-02).
+v8.10 itself is NOT modified.
+  [LA1] FVG_AFTER_SMT signal time. fvg_bar is the MIDDLE bar (j) of the
+        3-bar FVG window; the gap only exists once bar j+1 closes. The base
+        stamped smt_time at bar j and ran the 15m/5m filters as of bar j.
+        Now smt_time is bar j+1 (the bar that completes the gap) and the
+        filters run as of that bar's close. fvg_bar is still bar j (the
+        fill simulator places the limit at fvg_bar + 2 min).
+  [LA2] 15m macro bias and 5m SMT confluence used left-labelled bars with
+        `et < signal_et`, which includes the still-forming 15m / 5m bar
+        (up to 14 minutes of future prices). Now only bars that have fully
+        closed by the decision time are used: bar_start + bar_length <=
+        decision_time, where decision_time = signal bar start + 1 minute
+        (the close of the 1-minute bar the signal is known on). Applies to
+        SMT_IN_FVG and FVG_AFTER_SMT. New column: decision_time.
+
+No thresholds or other logic changed.
+
+--- v8.10 (dual-confirm + 90-minute sw1 staleness) docstring follows ---
+
 SMT Setup Scanner v8.10
 Base: tagged OOS v8.8. Protocol vs that baseline: dual-confirm SMT,
 plus a 90-minute sw1–sw2 staleness gate (explicit live-review request
@@ -244,8 +265,9 @@ def check_5m_smt_confluence(es5, nq5, signal_et, trade_direction):
     alignment (within 1 bar). Then walk back through up to 20 prior 5m swings
     to find first wick break. If ES confirms and NQ fails (or vice versa) → SMT.
     """
-    es_win = es5[es5['et'] < signal_et].tail(SMT_5M_LOOKBACK_BARS).reset_index(drop=True)
-    nq_win = nq5[nq5['et'] < signal_et].tail(SMT_5M_LOOKBACK_BARS).reset_index(drop=True)
+    # [LA2] only 5m bars fully closed by signal_et (the decision time)
+    es_win = es5[es5['et'] + pd.Timedelta(minutes=5) <= signal_et].tail(SMT_5M_LOOKBACK_BARS).reset_index(drop=True)
+    nq_win = nq5[nq5['et'] + pd.Timedelta(minutes=5) <= signal_et].tail(SMT_5M_LOOKBACK_BARS).reset_index(drop=True)
 
     if len(es_win) < 5 or len(nq_win) < 5:
         return {'status':'none','smt_time':None,'smt_prices':None,'detail':'not enough 5m bars'}
@@ -451,8 +473,9 @@ def get_15m_macro_bias(es15, nq15, signal_et):
     Reads only 15m bars closed strictly BEFORE signal_et.
     Combined bias requires both ES and NQ to agree directionally.
     """
-    es_win = es15[es15['et'] < signal_et].tail(MACRO_LOOKBACK_BARS_15M)
-    nq_win = nq15[nq15['et'] < signal_et].tail(MACRO_LOOKBACK_BARS_15M)
+    # [LA2] only 15m bars fully closed by signal_et (the decision time)
+    es_win = es15[es15['et'] + pd.Timedelta(minutes=15) <= signal_et].tail(MACRO_LOOKBACK_BARS_15M)
+    nq_win = nq15[nq15['et'] + pd.Timedelta(minutes=15) <= signal_et].tail(MACRO_LOOKBACK_BARS_15M)
 
     if es_win.empty or nq_win.empty:
         return 'UNCLEAR', 'UNCLEAR', 'UNCLEAR', 'no data'
@@ -1210,17 +1233,20 @@ def run(es_path, nq_path):
                 target_R    = FVG_AFTER_SMT_TP_R
                 take_profit = round(entry_price + target_R * risk, 2) if direction == 'LONG' \
                               else round(entry_price - target_R * risk, 2)
-                clock_row = fvg_row
+                # [LA1] the FVG exists only once bar j+1 closes; clock there.
+                clock_row = sdf.iloc[fvg['fvg_bar_idx'] + 1]
 
             # 15m bias + 5m confluence as of the confirmation clock, not scan i.
             # SMT_IN_FVG: sw2_conf_time + 1 minute. FVG_AFTER_SMT: FVG bar.
             clock_et = clock_row['et']
-            bucket_key = pd.Timestamp(clock_et).floor('15min')
+            # [LA2] decision is made at the close of the clock bar
+            decision_et = clock_et + pd.Timedelta(minutes=1)
+            bucket_key = pd.Timestamp(decision_et).floor('15min')
             if bucket_key in _macro_cache:
                 es_bias_15m, nq_bias_15m, combined_bias_15m, bias_detail = _macro_cache[bucket_key]
             else:
                 es_bias_15m, nq_bias_15m, combined_bias_15m, bias_detail = get_15m_macro_bias(
-                    es15, nq15, clock_et
+                    es15, nq15, decision_et
                 )
                 _macro_cache[bucket_key] = (es_bias_15m, nq_bias_15m, combined_bias_15m, bias_detail)
             expected_dir = 'BULLISH' if direction == 'LONG' else 'BEARISH'
@@ -1228,11 +1254,11 @@ def run(es_path, nq_path):
                 mac_filtered += 1
                 continue
 
-            cache_key = (pd.Timestamp(clock_et).floor('5min'), direction)
+            cache_key = (pd.Timestamp(decision_et).floor('5min'), direction)
             if cache_key in _smt5m_cache:
                 smt5m = _smt5m_cache[cache_key]
             else:
-                smt5m = check_5m_smt_confluence(es5, nq5, clock_et, direction)
+                smt5m = check_5m_smt_confluence(es5, nq5, decision_et, direction)
                 _smt5m_cache[cache_key] = smt5m
             if SMT_5M_MODE == 'strict':
                 if smt5m['status'] != 'agree':
@@ -1247,6 +1273,7 @@ def run(es_path, nq_path):
             # FVG_AFTER_SMT clock = FVG-formation bar. Never the scan bar i.
             signal = {
                 'smt_time':   clock_row['et'],
+                'decision_time': decision_et,   # [LA2] close of the smt_time bar
                 'date':       clock_row['date'],
                 'session':    clock_row['session'],
                 'es_close':   clock_row['close_es'],
@@ -1316,7 +1343,7 @@ def run(es_path, nq_path):
 
 # ── ENTRY POINT ───────────────────────────────────────────────────────────────
 if __name__ == '__main__':
-    print("SMT Scanner v8.10 (dual-confirm; tagged OOS v8.8 unchanged)")
+    print("SMT Scanner v8.11 (v8.10 (dual-confirm + 90-minute sw1 staleness) + look-ahead fixes LA1, LA2)")
     print("="*60)
     print(f"NQ-confirm:       scored even when ES-confirm exists  [v8.10]")
     print(f"sw2 candidates:   last {SW2_CANDIDATES} swings (same day)")
@@ -1346,7 +1373,7 @@ if __name__ == '__main__':
         print(f"\nBy entry type:\n{results['entry_type'].value_counts().to_string()}")
         print(f"\nBy 15m bias:\n{results['combined_15m_bias'].value_counts().to_string()}")
         print(f"\nBy 5m SMT status:\n{results['smt5m_status'].value_counts().to_string()}")
-        out_path = '/mnt/user-data/outputs/smt_signals_v8_10.csv'
+        out_path = '/mnt/user-data/outputs/smt_signals_v8_11.csv'
         results.to_csv(out_path, index=False)
         print(f"\nSaved → {out_path}")
     else:
