@@ -209,6 +209,8 @@ backtesting_toolkit/cache/
 # Live scanner working state (bar snapshots + already-alerted identities)
 live_scanners/state/
 live_scanners/bars/
+# NSSM service stdout/stderr logs (rotated)
+live_scanners/logs/
 
 # Ruff stuff:
 .ruff_cache/

@@ -737,6 +737,93 @@ class TestRunner(unittest.TestCase):
         self.assertIn("[v8.11] scanner restarted", posted[0]["text"])
         self.assertEqual(posted[0]["username"], "SMT v8.11")
 
+    def test_loop_survives_restart_notice_failure(self):
+        def failing_post(url, json=None, timeout=None):
+            raise ConnectionError("slack unreachable")
+
+        summary = {
+            "last_bar_utc": "2026-09-29T14:31:00+00:00",
+            "skipped": False,
+            "es_bars": 11,
+            "nq_bars": 11,
+            "n_signals": 0,
+            "n_new": 0,
+            "reason": "scanned",
+        }
+        polls = []
+        now = datetime(2026, 9, 29, 14, 32, 10, tzinfo=UTC)
+
+        def fake_process_once(*a, **k):
+            polls.append(1)
+            return summary
+
+        with patch("live_scanners.runner.process_once", fake_process_once):
+            with patch(
+                "live_scanners.runner.resolve_contracts_once",
+                lambda *a, **k: {"ES": "MES", "NQ": "MNQ"},
+            ):
+                with patch("live_scanners.relay.requests.post", failing_post):
+                    loop(
+                        "v8.11",
+                        client=StubClient(),
+                        scanner=FakeScanner(pd.DataFrame()),
+                        max_polls=1,
+                        sleep_fn=lambda *_: None,
+                        now_fn=lambda: now,
+                        webhook_urls=["https://hooks.example/x"],
+                    )
+        self.assertEqual(len(polls), 1)
+
+    def test_process_once_saves_signal_when_slack_fails(self):
+        scanner = FakeScanner(pd.DataFrame([_signal_row()]))
+        client = StubClient()
+        calls = []
+
+        def failing_post(url, json=None, timeout=None):
+            calls.append(json)
+            raise ConnectionError("slack unreachable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = {
+                "bars_dir": root / "bars",
+                "state_path": root / "seen.json",
+                "jsonl_path": root / "state_alerts.jsonl",
+            }
+            artifacts = root / "perm" / "v881_alerts.jsonl"
+            (root / "seen.json").write_text("[]\n")
+            with patch("live_scanners.relay.requests.post", failing_post):
+                summary = process_once(
+                    "v8.8.1",
+                    client=client,
+                    scanner=scanner,
+                    paths=paths,
+                    seed_seen=False,
+                    webhook_urls=["https://hooks.example/x"],
+                    echo=False,
+                    artifacts_jsonl=artifacts,
+                )
+                # A retry must not re-log or re-post the same signal.
+                again = process_once(
+                    "v8.8.1",
+                    client=client,
+                    scanner=scanner,
+                    paths=paths,
+                    seed_seen=False,
+                    webhook_urls=["https://hooks.example/x"],
+                    echo=False,
+                    artifacts_jsonl=artifacts,
+                )
+            self.assertEqual(summary["n_new"], 1)
+            self.assertEqual(again["n_new"], 0)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(artifacts.read_text().strip().splitlines()), 1)
+            self.assertEqual(
+                len(artifacts_csv_path(artifacts).read_text(encoding="utf-8").strip().splitlines()), 2
+            )
+            self.assertEqual(len(paths["jsonl_path"].read_text().strip().splitlines()), 1)
+            self.assertEqual(len(json.loads(paths["state_path"].read_text())), 1)
+
     def test_merge_ohlc_overlap_keeps_fresh(self):
         cached = pd.DataFrame(
             {

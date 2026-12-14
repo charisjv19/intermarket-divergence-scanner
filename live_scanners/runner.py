@@ -31,8 +31,10 @@ import pandas as pd
 from live_scanners.feed import DEFAULT_LOOKBACK_HOURS, snapshot
 from live_scanners.relay import (
     append_csv,
+    append_jsonl,
     artifacts_csv_path,
     identity_str,
+    post_webhook,
     relay,
     row_to_payload,
     send_restart_notice,
@@ -307,21 +309,23 @@ def process_once(
         outgoing = new_rows(signals, seen)
         for _, row in outgoing.iterrows():
             payload = row_to_payload(row, version=version)
-            relay(
-                payload,
-                jsonl_path=paths["jsonl_path"],
-                webhook_urls=webhook_urls,
-                echo=echo,
-            )
+            # Save first, then mark seen, then Slack: a Slack outage must never
+            # keep a signal out of the permanent log or re-log it every retry.
             if artifacts_jsonl is not None:
-                relay(
-                    payload,
-                    jsonl_path=artifacts_jsonl,
-                    webhook_urls=[],
-                    echo=False,
-                )
+                append_jsonl(artifacts_jsonl, payload)
                 append_csv(artifacts_csv_path(artifacts_jsonl), payload)
+            relay(payload, jsonl_path=paths["jsonl_path"], webhook_urls=[], echo=echo)
             seen.add(identity_str(row))
+            save_seen(paths["state_path"], seen)
+            for url in webhook_urls or []:
+                try:
+                    post_webhook(url, payload)
+                except Exception as exc:
+                    print(
+                        f"{version} Slack post FAILED for {payload['identity']} "
+                        f"(signal is saved to the logs): {exc}",
+                        flush=True,
+                    )
         save_seen(paths["state_path"], seen)
 
     return {
@@ -376,7 +380,11 @@ def loop(
         f"webhooks={len(webhook_urls)}{sw1_note}",
         flush=True,
     )
-    send_restart_notice(version, webhook_urls)
+    try:
+        send_restart_notice(version, webhook_urls)
+    except Exception as exc:
+        # Slack being unreachable at boot must not stop the scanner.
+        print(f"{version} restart notice to Slack FAILED: {exc}", flush=True)
     last_bar = None
     polls = 0
     while True:
