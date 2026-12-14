@@ -12,6 +12,15 @@ Outcomes:
   no_fill_50pct        — price ran 50% of the way to TP before the limit filled
   no_fill_by_eod       — filled, but neither SL nor TP by flatten time
 
+FVG_AFTER_SMT limit placement (no look-ahead): fvg_bar is the MIDDLE bar
+of the 3-bar FVG window. The gap only exists once the third bar
+(fvg_bar + 1 min) closes, so the limit is placed at fvg_bar + 2 min and the
+first bar that can fill it (or trigger the 50%-to-TP cancel) is the bar
+starting at fvg_bar + 2 min. The middle and third bars are never fill
+candidates. If price already reached 50% of the way to TP on the middle or
+third bar, the order is never placed (no_fill_50pct): the trader stays out.
+The 20-minute cancel is still measured from fvg_bar.
+
 Same-bar SL and TP: stop first (conservative). Session windows match
 the scanner: NY Morning 8:00–10:30 ET, NY Afternoon 1:00–3:00 PM ET.
 NY Morning trades entered after 09:45 ET flatten at 11:00, not 10:30.
@@ -32,6 +41,9 @@ ET = ZoneInfo("America/New_York")
 SESSIONS = [("NY Morning", 8, 0, 10, 30), ("NY Afternoon", 13, 0, 15, 0)]
 LIMIT_TYPES = {"FVG_AFTER_SMT"}
 LIMIT_FILL_MINUTES = 20
+# fvg_bar is the middle bar of the FVG window; the gap is confirmed when the
+# third bar closes, i.e. fvg_bar + 2 minutes. No fill before that.
+FVG_CONFIRM_MINUTES = 2
 LIMIT_CANCEL_TP_FRAC = 0.5
 MORNING_EXTEND_AFTER = time(9, 45)
 MORNING_EXTEND_END = time(11, 0)
@@ -210,7 +222,9 @@ def simulate_one(row: pd.Series, bars: pd.DataFrame) -> dict:
     session = row["session"] if "session" in row.index and pd.notna(row.get("session")) else ""
     session_end = session_end_utc(session, start_raw)
 
-    wait = bars[(bars["time"] >= start) & (bars["time"] < session_end)].reset_index(drop=True)
+    # Limit orders exist only after the FVG's third bar has closed.
+    placed = start + pd.Timedelta(minutes=FVG_CONFIRM_MINUTES) if is_limit else start
+    wait = bars[(bars["time"] >= placed) & (bars["time"] < session_end)].reset_index(drop=True)
     if wait.empty:
         return _empty_result("no_fill_never_traded" if is_limit else "no_fill_by_eod")
 
@@ -219,7 +233,13 @@ def simulate_one(row: pd.Series, bars: pd.DataFrame) -> dict:
     fill_bar = wait.iloc[0] if filled else None
 
     if is_limit:
-        deadline = start + pd.Timedelta(minutes=LIMIT_FILL_MINUTES)
+        # Stay out: if the move already ran 50% of the way to TP while the FVG
+        # was forming (middle or third bar), the limit is never placed.
+        forming = bars[(bars["time"] >= start) & (bars["time"] < placed)]
+        for _, bar in forming.iterrows():
+            if _ran_50pct_to_tp(direction, entry, tp, bar["high"], bar["low"]):
+                return _empty_result("no_fill_50pct", [_bar_step(bar, "skip_50pct_before_placement")])
+        deadline = start + pd.Timedelta(minutes=LIMIT_FILL_MINUTES)  # from fvg_bar, not placement
         for _, bar in wait.iterrows():
             if bar["time"] >= deadline:
                 path.append(_bar_step(bar, "cancel_timeout"))
