@@ -34,6 +34,7 @@ from live_scanners.runner import (
     DEFAULT_ARTIFACTS_DIR,
     DEFAULT_EXTRA_CLOSE_SEC,
     LIVE_FETCH_TIMEOUT_SEC,
+    REPO_ROOT,
     attach_levels,
     default_artifacts_jsonl,
     load_local_env,
@@ -350,20 +351,26 @@ class TestLocalEnv(unittest.TestCase):
 
 class TestRunner(unittest.TestCase):
     def test_resolve_artifacts_jsonl_prefers_cli_then_env_then_default(self):
+        self.assertEqual(DEFAULT_ARTIFACTS_DIR, REPO_ROOT / "live_signals")
         self.assertEqual(
-            default_artifacts_jsonl("v8.8.1"),
+            default_artifacts_jsonl("v8.8.1", env={}),
             DEFAULT_ARTIFACTS_DIR / "v881_alerts.jsonl",
         )
         self.assertEqual(
-            default_artifacts_jsonl("v811"),
+            default_artifacts_jsonl("v811", env={}),
             DEFAULT_ARTIFACTS_DIR / "v811_alerts.jsonl",
         )
-        cli = resolve_artifacts_jsonl(r"D:\custom\v881_alerts.jsonl", version="v8.8.1")
-        self.assertEqual(cli, Path(r"D:\custom\v881_alerts.jsonl"))
+        cli = resolve_artifacts_jsonl("custom/v881_alerts.jsonl", version="v8.8.1")
+        self.assertEqual(cli, Path("custom/v881_alerts.jsonl"))
+        abs_dir = Path(tempfile.gettempdir()) / "signals"
         env_path = resolve_artifacts_jsonl(
-            None, version="v8.11", env={"LIVE_ARTIFACTS_JSONL": r"E:\env\v811_alerts.jsonl"}
+            None, version="v8.11", env={"LIVE_SIGNALS_DIR": str(abs_dir)}
         )
-        self.assertEqual(env_path, Path(r"E:\env\v811_alerts.jsonl"))
+        self.assertEqual(env_path, abs_dir / "v811_alerts.jsonl")
+        rel_path = resolve_artifacts_jsonl(
+            None, version="v8.11", env={"LIVE_SIGNALS_DIR": "my_signals"}
+        )
+        self.assertEqual(rel_path, REPO_ROOT / "my_signals" / "v811_alerts.jsonl")
         fallback = resolve_artifacts_jsonl(None, version="v8.8.1", env={})
         self.assertEqual(fallback, DEFAULT_ARTIFACTS_DIR / "v881_alerts.jsonl")
 

@@ -13,10 +13,18 @@
   itself (live_scanners/runner.py: load_local_env), so editing .env and
   restarting the service is enough.
 
+  Paths come from this script's own location ($PSScriptRoot): the repo root is
+  its parent folder, and Python is <repo>\.venv\Scripts\python.exe. Create the
+  .venv and .env first (see README "Run it yourself").
+
   Run elevated:   powershell -ExecutionPolicy Bypass -File live_scanners\install_services.ps1 [-Start]
   Remove:         powershell -ExecutionPolicy Bypass -File live_scanners\install_services.ps1 -Remove
+  Custom names:   ... install_services.ps1 -V881ServiceName MyScanner881 -V811ServiceName MyScanner811
+  (-Remove must be given the same names that were installed.)
 #>
 param(
+    [string]$V881ServiceName = 'SMTScanner_v881',
+    [string]$V811ServiceName = 'SMTScanner_v811',
     [switch]$Start,
     [switch]$Remove
 )
@@ -34,8 +42,8 @@ try {
     if (-not $admin) { throw 'Run this script as Administrator.' }
 
     $Services = @(
-        @{ Name = 'SMTScanner_v881'; Module = 'live_scanners.v881'; Label = 'v8.8.1' },
-        @{ Name = 'SMTScanner_v811'; Module = 'live_scanners.v811'; Label = 'v8.11' }
+        @{ Name = $V881ServiceName; Module = 'live_scanners.v881'; Label = 'v8.8.1' },
+        @{ Name = $V811ServiceName; Module = 'live_scanners.v811'; Label = 'v8.11' }
     )
 
     # Locate NSSM; install machine-wide from the winget source if missing.
@@ -53,6 +61,10 @@ try {
         }
         return $null
     }
+    if (-not $Remove -and -not (Test-Path (Join-Path $Repo '.env'))) {
+        Write-Warning "No .env in $Repo - the services will start but cannot log in or post to Slack. Copy .env.example to .env first."
+    }
+
     $Nssm = Find-Nssm
     if (-not $Nssm -and -not $Remove) {
         Write-Host 'NSSM not found; installing NSSM.NSSM (machine scope) from the winget source...'
@@ -100,7 +112,7 @@ try {
         }
     }
 
-    Get-Service SMTScanner_* -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
+    Get-Service -Name ($Services | ForEach-Object { $_.Name }) -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
     Write-Host 'DONE'
 }
 catch {

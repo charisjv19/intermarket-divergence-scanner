@@ -53,7 +53,8 @@ REPO_ROOT = LIVE_DIR.parent
 DEFAULT_EXTRA_CLOSE_SEC = 1.0
 # retrieveBars socket timeout for live polls (historical pull keeps 30s).
 LIVE_FETCH_TIMEOUT_SEC = 20.0
-# Permanent alert log (outside gitignored live_scanners/state/).
+# Permanent alert log (outside live_scanners/state/). LIVE_SIGNALS_DIR in .env
+# overrides it; otherwise it is the gitignored live_signals/ folder in the repo.
 DEFAULT_ARTIFACTS_DIR = REPO_ROOT / "live_signals"
 
 VERSIONS = {
@@ -229,9 +230,19 @@ def default_paths(version: str, *, root: Optional[Path] = None) -> dict[str, Pat
     }
 
 
-def default_artifacts_jsonl(version: str) -> Path:
+def signals_dir(env: Optional[dict[str, str]] = None) -> Path:
+    """LIVE_SIGNALS_DIR (relative paths are under the repo root), else DEFAULT_ARTIFACTS_DIR."""
+    src = env if env is not None else os.environ
+    raw = (src.get("LIVE_SIGNALS_DIR") or "").strip()
+    if not raw:
+        return DEFAULT_ARTIFACTS_DIR
+    path = Path(os.path.expandvars(os.path.expanduser(raw)))
+    return path if path.is_absolute() else REPO_ROOT / path
+
+
+def default_artifacts_jsonl(version: str, env: Optional[dict[str, str]] = None) -> Path:
     slug = normalize_version(version).replace(".", "")
-    return DEFAULT_ARTIFACTS_DIR / f"{slug}_alerts.jsonl"
+    return signals_dir(env) / f"{slug}_alerts.jsonl"
 
 
 def resolve_artifacts_jsonl(
@@ -240,14 +251,10 @@ def resolve_artifacts_jsonl(
     version: str,
     env: Optional[dict[str, str]] = None,
 ) -> Path:
-    """CLI --artifacts-jsonl, else LIVE_ARTIFACTS_JSONL, else per-version default."""
+    """CLI --artifacts-jsonl, else <LIVE_SIGNALS_DIR or repo live_signals/>/<version>_alerts.jsonl."""
     if cli_value:
         return Path(cli_value)
-    src = env if env is not None else os.environ
-    env_value = (src.get("LIVE_ARTIFACTS_JSONL") or "").strip()
-    if env_value:
-        return Path(env_value)
-    return default_artifacts_jsonl(version)
+    return default_artifacts_jsonl(version, env=env)
 
 
 def process_once(
@@ -480,8 +487,8 @@ def build_parser(version: Optional[str] = None) -> argparse.ArgumentParser:
         default=None,
         help=(
             "Also append alerts here (JSONL + sidecar CSV). "
-            "Default: LIVE_ARTIFACTS_JSONL, else "
-            "live_signals/<version>_alerts.jsonl in the repo"
+            "Default: <LIVE_SIGNALS_DIR>/<version>_alerts.jsonl, "
+            "else live_signals/<version>_alerts.jsonl in the repo"
         ),
     )
     return parser

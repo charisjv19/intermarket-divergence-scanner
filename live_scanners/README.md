@@ -17,9 +17,10 @@ Do not edit the live copies to change detection logic — change the
 original in `scanner_versions/` and re-copy.
 
 State files (gitignored) are written to `live_scanners/state/` and
-`live_scanners/bars/`. Permanent alert logs go under
-`live_signals/` in the repo root when
-`--artifacts-jsonl` / `LIVE_ARTIFACTS_JSONL` is set.
+`live_scanners/bars/`. Every alert is also appended to a permanent log,
+`<version>_alerts.jsonl` plus a matching `.csv`, in the folder set by
+`LIVE_SIGNALS_DIR` in `.env` (default: the gitignored `live_signals/`
+folder in the repo root). `--artifacts-jsonl PATH` overrides it for one run.
 
 > **Opening in VS Code or Cursor:** open the repo's **top folder**
 > (`intermarket-divergence-scanner`, the one that contains `live_scanners/`,

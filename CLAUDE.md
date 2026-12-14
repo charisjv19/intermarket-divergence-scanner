@@ -45,28 +45,31 @@ Key points from those (the files are authoritative):
 - Runner: `live_scanners/runner.py`; entry points `python -m live_scanners.v881`
   / `python -m live_scanners.v811`. `--test-webhook` posts a Slack test and exits;
   `--once` runs one poll (also sends the restart ping).
-- They run 24/7 as NSSM Windows services `SMTScanner_v881` and
-  `SMTScanner_v811` (LocalSystem, delayed auto-start, restart 10s after exit).
-  Built by `live_scanners/install_services.ps1` (run elevated; `-Start`,
-  `-Remove`). Changing service settings means re-running that script.
-- Secrets: repo-root `.env` (gitignored; template `.env.example`), loaded by the
-  runner itself, not stored in the services. Never print or commit its values.
+- Optional 24/7 mode: NSSM Windows services built by
+  `live_scanners/install_services.ps1` (run elevated; `-Start`, `-Remove`,
+  `-V881ServiceName` / `-V811ServiceName`, defaults `SMTScanner_v881` /
+  `SMTScanner_v811`). LocalSystem, delayed auto-start, restart 10s after exit.
+  Changing service settings means re-running that script.
+- Settings: repo-root `.env` (gitignored; every key documented in
+  `.env.example`), loaded by the runner itself, not stored in the services.
+  Never print or commit its values.
 - Service stdout/stderr: `live_scanners/logs/<service>.log` (rotated at 10 MB).
-- Permanent signal log (never delete): 
-  `live_signals/<v881|v811>_alerts.jsonl`
-  and `.csv`. Working state in `live_scanners/state/` and `live_scanners/bars/`
-  (gitignored). Deleting a `*_seen.json` re-seeds silently on next start.
+- Permanent signal log (never delete): `<LIVE_SIGNALS_DIR>/<v881|v811>_alerts.jsonl`
+  and `.csv`; `LIVE_SIGNALS_DIR` defaults to the gitignored `live_signals/` in
+  the repo root. Working state in `live_scanners/state/` and
+  `live_scanners/bars/` (gitignored). Deleting a `*_seen.json` re-seeds
+  silently on next start.
 - Order per new signal: permanent log → state log + mark seen → Slack. A Slack
   failure is logged ("Slack post FAILED") and never blocks saving.
-- After changing live code: restart the services (`nssm restart SMTScanner_v881`
-  etc., elevated) or they keep running the old code.
+- After changing live code, restart any running services (`nssm restart <name>`,
+  elevated) or they keep running the old code.
 
 ## Working in this repo
 
-- Windows. Use the repo venv: `.venv\Scripts\python.exe`. pytest is not
-  installed there; run tests with unittest, e.g.
-  `.venv\Scripts\python.exe -m unittest discover -s live_scanners/tests -t .`
-  and `.venv\Scripts\python.exe -m unittest tests.test_lookahead_fixes`.
+- Keep tracked files machine-independent: no absolute paths, usernames or
+  personal folders. Machine-specific values go in `.env` (add the key to
+  `.env.example` with a placeholder) or in `CLAUDE.local.md` (gitignored).
+- Use the repo venv (`.venv\Scripts\python.exe` on Windows). Run tests with
+  unittest, e.g. `python -m unittest discover -s live_scanners/tests -t .`
+  and `python -m unittest tests.test_lookahead_fixes`.
 - Never commit to `main`; work on branches. Small, targeted diffs.
-- The untracked `intermarket-divergence-scanner/` folder inside the repo is an
-  old separate clone; do not edit or commit it.
