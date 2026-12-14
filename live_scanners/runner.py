@@ -30,6 +30,8 @@ import pandas as pd
 
 from live_scanners.feed import DEFAULT_LOOKBACK_HOURS, snapshot
 from live_scanners.relay import (
+    append_csv,
+    artifacts_csv_path,
     identity_str,
     relay,
     row_to_payload,
@@ -48,6 +50,8 @@ REPO_ROOT = LIVE_DIR.parent
 DEFAULT_EXTRA_CLOSE_SEC = 1.0
 # retrieveBars socket timeout for live polls (historical pull keeps 30s).
 LIVE_FETCH_TIMEOUT_SEC = 20.0
+# Permanent alert log (outside gitignored live_scanners/state/).
+DEFAULT_ARTIFACTS_DIR = REPO_ROOT / "live_signals"
 
 VERSIONS = {
     "v8.8.1": {
@@ -222,6 +226,27 @@ def default_paths(version: str, *, root: Optional[Path] = None) -> dict[str, Pat
     }
 
 
+def default_artifacts_jsonl(version: str) -> Path:
+    slug = normalize_version(version).replace(".", "")
+    return DEFAULT_ARTIFACTS_DIR / f"{slug}_alerts.jsonl"
+
+
+def resolve_artifacts_jsonl(
+    cli_value: Optional[str],
+    *,
+    version: str,
+    env: Optional[dict[str, str]] = None,
+) -> Path:
+    """CLI --artifacts-jsonl, else LIVE_ARTIFACTS_JSONL, else per-version default."""
+    if cli_value:
+        return Path(cli_value)
+    src = env if env is not None else os.environ
+    env_value = (src.get("LIVE_ARTIFACTS_JSONL") or "").strip()
+    if env_value:
+        return Path(env_value)
+    return default_artifacts_jsonl(version)
+
+
 def process_once(
     version: str,
     *,
@@ -294,6 +319,7 @@ def process_once(
                     webhook_urls=[],
                     echo=False,
                 )
+                append_csv(artifacts_csv_path(artifacts_jsonl), payload)
             seen.add(identity_str(row))
         save_seen(paths["state_path"], seen)
 
@@ -442,7 +468,11 @@ def build_parser(version: Optional[str] = None) -> argparse.ArgumentParser:
     parser.add_argument(
         "--artifacts-jsonl",
         default=None,
-        help="Also append alerts here. Default: LIVE_ARTIFACTS_JSONL or disabled.",
+        help=(
+            "Also append alerts here (JSONL + sidecar CSV). "
+            "Default: LIVE_ARTIFACTS_JSONL, else "
+            "live_signals/<version>_alerts.jsonl in the repo"
+        ),
     )
     return parser
 
@@ -457,10 +487,7 @@ def main(argv: Optional[list[str]] = None, *, version: Optional[str] = None) -> 
     if args.test_webhook:
         send_test_webhook(normalize_version(args.version), webhook_urls)
         return 0
-    artifacts_raw = args.artifacts_jsonl
-    if artifacts_raw is None:
-        artifacts_raw = os.environ.get("LIVE_ARTIFACTS_JSONL", "")
-    artifacts = Path(artifacts_raw) if artifacts_raw else None
+    artifacts = resolve_artifacts_jsonl(args.artifacts_jsonl, version=args.version)
     loop(
         args.version,
         once=args.once,

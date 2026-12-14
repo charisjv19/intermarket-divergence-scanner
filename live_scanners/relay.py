@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,6 +53,22 @@ ALERT_FIELDS = (
     "smt5m_status",
     "levels_source",
 )
+
+# Permanent CSV: timestamp / version / setup / direction / levels first, then the rest.
+_CSV_LEAD = (
+    "relayed_at",
+    "version",
+    "entry_type",
+    "direction",
+    "instrument",
+    "display_instrument",
+    "entry_price",
+    "stop_loss",
+    "take_profit",
+    "target_R",
+    "identity",
+)
+CSV_COLUMNS = _CSV_LEAD + tuple(col for col in ALERT_FIELDS if col not in _CSV_LEAD)
 
 
 def _jsonable(value: Any) -> Any:
@@ -282,6 +299,29 @@ def append_jsonl(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(payload) + "\n")
+
+
+def artifacts_csv_path(jsonl_path: Path) -> Path:
+    return Path(jsonl_path).with_suffix(".csv")
+
+
+def _csv_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value)
+
+
+def append_csv(path: Path, payload: dict[str, Any]) -> None:
+    """Append one alert row. Writes a header only when the file is new or empty."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_header = (not path.exists()) or path.stat().st_size == 0
+    row = {col: _csv_cell(payload.get(col)) for col in CSV_COLUMNS}
+    with path.open("a", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=CSV_COLUMNS, extrasaction="ignore")
+        if write_header:
+            writer.writeheader()
+        writer.writerow(row)
 
 
 def post_webhook(url: str, payload: dict[str, Any], *, timeout: float = 15.0) -> None:

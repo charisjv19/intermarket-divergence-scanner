@@ -20,6 +20,9 @@ from live_scanners.feed import (
     snapshot,
 )
 from live_scanners.relay import (
+    CSV_COLUMNS,
+    append_csv,
+    artifacts_csv_path,
     format_text,
     identity_str,
     post_webhook,
@@ -27,9 +30,11 @@ from live_scanners.relay import (
     send_test_webhook,
 )
 from live_scanners.runner import (
+    DEFAULT_ARTIFACTS_DIR,
     DEFAULT_EXTRA_CLOSE_SEC,
     LIVE_FETCH_TIMEOUT_SEC,
     attach_levels,
+    default_artifacts_jsonl,
     load_local_env,
     load_scanner,
     loop,
@@ -37,6 +42,7 @@ from live_scanners.runner import (
     new_rows,
     normalize_version,
     process_once,
+    resolve_artifacts_jsonl,
     seconds_until_next_close,
     sleep_seconds_after_poll,
 )
@@ -274,6 +280,28 @@ class TestRelay(unittest.TestCase):
         self.assertIn("15m macro: BULLISH  (aligned LONG)", text)
         self.assertIn("MES STRONGLY BULLISH   MNQ BULLISH SLOWING", text)
 
+    def test_append_csv_writes_header_once_and_never_overwrites(self):
+        payload = row_to_payload(_signal_row(), version="v8.8.1")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nested" / "v881_alerts.csv"
+            append_csv(path, payload)
+            append_csv(path, {**payload, "direction": "SHORT", "identity": "other"})
+            text = path.read_text(encoding="utf-8")
+            lines = text.strip().splitlines()
+            self.assertEqual(len(lines), 3)
+            header = lines[0].split(",")
+            self.assertEqual(header[0], "relayed_at")
+            self.assertEqual(header[1], "version")
+            self.assertEqual(header[2], "entry_type")
+            self.assertIn("direction", header)
+            self.assertIn("entry_price", header)
+            self.assertIn("stop_loss", header)
+            self.assertIn("take_profit", header)
+            self.assertEqual(header, list(CSV_COLUMNS))
+            self.assertIn("LONG", lines[1])
+            self.assertIn("SHORT", lines[2])
+            self.assertIn("v8.8.1", lines[1])
+
 
 class TestLocalEnv(unittest.TestCase):
     def test_load_dotenv_does_not_override_existing(self):
@@ -293,6 +321,24 @@ class TestLocalEnv(unittest.TestCase):
 
 
 class TestRunner(unittest.TestCase):
+    def test_resolve_artifacts_jsonl_prefers_cli_then_env_then_default(self):
+        self.assertEqual(
+            default_artifacts_jsonl("v8.8.1"),
+            DEFAULT_ARTIFACTS_DIR / "v881_alerts.jsonl",
+        )
+        self.assertEqual(
+            default_artifacts_jsonl("v811"),
+            DEFAULT_ARTIFACTS_DIR / "v811_alerts.jsonl",
+        )
+        cli = resolve_artifacts_jsonl(r"D:\custom\v881_alerts.jsonl", version="v8.8.1")
+        self.assertEqual(cli, Path(r"D:\custom\v881_alerts.jsonl"))
+        env_path = resolve_artifacts_jsonl(
+            None, version="v8.11", env={"LIVE_ARTIFACTS_JSONL": r"E:\env\v811_alerts.jsonl"}
+        )
+        self.assertEqual(env_path, Path(r"E:\env\v811_alerts.jsonl"))
+        fallback = resolve_artifacts_jsonl(None, version="v8.8.1", env={})
+        self.assertEqual(fallback, DEFAULT_ARTIFACTS_DIR / "v881_alerts.jsonl")
+
     def test_normalize_version(self):
         self.assertEqual(normalize_version("v881"), "v8.8.1")
         self.assertEqual(normalize_version("8.8.1"), "v8.8.1")
@@ -391,6 +437,60 @@ class TestRunner(unittest.TestCase):
             payload = json.loads(lines[0])
             self.assertEqual(payload["version"], "v8.8.1")
             self.assertEqual(payload["instrument"], "NQ")
+
+    def test_process_once_appends_artifacts_jsonl_and_csv(self):
+        scanner = FakeScanner(pd.DataFrame([_signal_row()]))
+        client = StubClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = {
+                "bars_dir": root / "bars",
+                "state_path": root / "seen.json",
+                "jsonl_path": root / "state_alerts.jsonl",
+            }
+            artifacts = root / "perm" / "v881_alerts.jsonl"
+            csv_path = artifacts_csv_path(artifacts)
+            (root / "seen.json").write_text("[]\n")
+            process_once(
+                "v8.8.1",
+                client=client,
+                scanner=scanner,
+                paths=paths,
+                seed_seen=False,
+                webhook_urls=[],
+                echo=False,
+                artifacts_jsonl=artifacts,
+            )
+            self.assertTrue(artifacts.is_file())
+            self.assertTrue(csv_path.is_file())
+            self.assertEqual(len(artifacts.read_text().strip().splitlines()), 1)
+            first_csv = csv_path.read_text(encoding="utf-8")
+            self.assertEqual(len(first_csv.strip().splitlines()), 2)
+            scanner.frame = pd.DataFrame(
+                [
+                    _signal_row(),
+                    _signal_row(
+                        instrument="NQ",
+                        sw2_conf_time=pd.Timestamp("2026-09-29 13:40:00-04:00"),
+                    ),
+                ]
+            )
+            process_once(
+                "v8.8.1",
+                client=client,
+                scanner=scanner,
+                paths=paths,
+                seed_seen=False,
+                webhook_urls=[],
+                echo=False,
+                artifacts_jsonl=artifacts,
+            )
+            self.assertEqual(len(artifacts.read_text().strip().splitlines()), 2)
+            csv_lines = csv_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(csv_lines), 3)
+            self.assertTrue(csv_lines[0].startswith("relayed_at,version,entry_type"))
+            self.assertIn("NQ", csv_lines[2])
+            self.assertIn("v8.8.1", csv_lines[1])
 
     def test_process_once_does_not_slack_when_no_new_signal(self):
         scanner = FakeScanner(pd.DataFrame([_signal_row()]))
