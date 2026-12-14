@@ -15,7 +15,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 LIVE_DIR = ROOT / "live_scanners"
 SCANNERS = ROOT / "scanner_versions"
-LIVE_FILES = ("smt_scanner_v8_7.py", "smt_scanner_v8_8.py", "smt_scanner_v8_10.py")
+LIVE_FILES = (
+    "smt_scanner_v8_7.py",
+    "smt_scanner_v8_8.py",
+    "smt_scanner_v8_10.py",
+    "smt_scanner_v8_8_1.py",
+    "smt_scanner_v8_11.py",
+)
 
 
 def _sha(path: Path) -> str:

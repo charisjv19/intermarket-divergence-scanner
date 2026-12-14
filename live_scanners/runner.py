@@ -1,4 +1,4 @@
-"""Poll ProjectX and emit new v8.7, tagged OOS v8.8, or v8.10 signals.
+"""Poll ProjectX and emit new signals for a frozen live scanner version.
 
 Each live process always scores its version on every new closed 1-minute
 bar. Slack/webhook fires only when that version has a new identity — never
@@ -8,9 +8,8 @@ Loop: bar close → wait 1s → incremental pull of that close → score → Sla
 if new. A poll that overruns the next minute catch-up re-polls immediately
 (stdout only; Slack still new-identity-only).
 
-Scanner detection logic stays frozen per version. v8.8 is the tagged OOS
-file, not origin/main. v8.10 is a new protocol on that OOS baseline:
-ES-confirm and NQ-confirm are scored independently.
+Scanner detection logic stays frozen per version. Live versions:
+v8.7, tagged OOS v8.8, v8.10, v8.8.1 (v8.8 + LA1/LA2), v8.11 (v8.10 + LA1/LA2).
 """
 
 from __future__ import annotations
@@ -70,6 +69,16 @@ VERSIONS = {
         "reconstruct": False,
         "levels_source": "scanner_v810_dual_confirm",
     },
+    "v8.8.1": {
+        "module": "smt_scanner_v8_8_1",
+        "reconstruct": False,
+        "levels_source": "scanner_v881",
+    },
+    "v8.11": {
+        "module": "smt_scanner_v8_11",
+        "reconstruct": False,
+        "levels_source": "scanner_v811",
+    },
 }
 
 
@@ -110,9 +119,20 @@ def normalize_version(raw: str) -> str:
         "v8.10": "v8.10",
         "v810": "v8.10",
         "810": "v8.10",
+        "8.8.1": "v8.8.1",
+        "v8.8.1": "v8.8.1",
+        "v881": "v8.8.1",
+        "881": "v8.8.1",
+        "8.11": "v8.11",
+        "v8.11": "v8.11",
+        "v811": "v8.11",
+        "811": "v8.11",
     }
     if key not in aliases:
-        raise ValueError(f"unsupported scanner version {raw!r}; use v8.7, v8.8, or v8.10")
+        raise ValueError(
+            f"unsupported scanner version {raw!r}; "
+            "use v8.7, v8.8, v8.10, v8.8.1, or v8.11"
+        )
     return aliases[key]
 
 
@@ -361,7 +381,7 @@ def loop(
         client, es_contract=es_contract, nq_contract=nq_contract
     )
     sw1_note = ""
-    if version == "v8.10":
+    if version in ("v8.10", "v8.11"):
         sw1_note = (
             f"  sw1_staleness={getattr(scanner, 'SW1_STALENESS_MINS', '?')}min"
         )
@@ -434,12 +454,12 @@ def resolve_contracts_once(
 
 def build_parser(version: Optional[str] = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Live SMT scanner: ProjectX closed 1m bars → v8.7 or v8.8 signals."
+        description="Live SMT scanner: ProjectX closed 1m bars → frozen version signals."
     )
     parser.add_argument(
         "--version",
         default=version,
-        help="v8.7 or v8.8 (required unless using python -m live.v87 / live.v88)",
+        help="v8.7, v8.8, v8.10, v8.8.1, or v8.11 (or python -m live_scanners.v881 / v811)",
     )
     parser.add_argument("--once", action="store_true", help="One poll then exit")
     parser.add_argument(

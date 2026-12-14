@@ -299,6 +299,10 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(normalize_version("8.7"), "v8.7")
         self.assertEqual(normalize_version("v88"), "v8.8")
         self.assertEqual(normalize_version("v810"), "v8.10")
+        self.assertEqual(normalize_version("v881"), "v8.8.1")
+        self.assertEqual(normalize_version("8.8.1"), "v8.8.1")
+        self.assertEqual(normalize_version("v811"), "v8.11")
+        self.assertEqual(normalize_version("8.11"), "v8.11")
         with self.assertRaises(ValueError):
             normalize_version("v8.9")
 
@@ -348,6 +352,23 @@ class TestRunner(unittest.TestCase):
         scanner = load_scanner("v8.10")
         self.assertEqual(scanner.SMT_IN_FVG_CONFIRM_MINS, 1.0)
         self.assertEqual(scanner.SW1_PARALLEL_TOL_MINS, 0)
+
+    def test_v881_keeps_scanner_levels(self):
+        out = attach_levels(pd.DataFrame([_signal_row()]), "v8.8.1")
+        self.assertEqual(out.iloc[0]["stop_loss"], 6689.00)
+        self.assertEqual(out.iloc[0]["levels_source"], "scanner_v881")
+        scanner = load_scanner("v8.8.1")
+        self.assertEqual(scanner.SMT_IN_FVG_CONFIRM_MINS, 1.0)
+        self.assertTrue(hasattr(scanner, "fvg_window_is_contiguous"))
+        self.assertTrue(hasattr(scanner, "merge_es_nq_1m"))
+
+    def test_v811_dual_confirm_keeps_scanner_levels(self):
+        out = attach_levels(pd.DataFrame([_signal_row()]), "v8.11")
+        self.assertEqual(out.iloc[0]["levels_source"], "scanner_v811")
+        scanner = load_scanner("v8.11")
+        self.assertEqual(scanner.SMT_IN_FVG_CONFIRM_MINS, 1.0)
+        self.assertEqual(scanner.SW1_PARALLEL_TOL_MINS, 0)
+        self.assertEqual(scanner.SW1_STALENESS_MINS, 90)
 
     def test_process_once_seeds_then_alerts_new(self):
         first = pd.DataFrame([_signal_row()])
