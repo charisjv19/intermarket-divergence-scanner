@@ -395,10 +395,32 @@ def send_test_webhook(version: str, webhook_urls: list[str]) -> None:
             "(or SIGNAL_WEBHOOK_URL / --webhook-url)."
         )
     payload = test_alert_payload(version)
+    payload["session"] = f"TEST from {version}"
     for url in webhook_urls:
         post_webhook(url, payload)
     print(format_text(payload), flush=True)
     print(f"Posted test alert for {version} to {len(webhook_urls)} webhook(s).", flush=True)
+
+
+def send_restart_notice(version: str, webhook_urls: list[str]) -> None:
+    """Short Slack ping when a live process starts (boot or NSSM crash restart)."""
+    if not webhook_urls:
+        return
+    text = (
+        f"*[{version}] scanner restarted*\n"
+        f"Live process started (boot or crash recovery)."
+    )
+    body = {
+        "text": text,
+        "username": f"SMT {version}",
+        "icon_emoji": ":repeat:",
+        "mrkdwn": True,
+    }
+    for url in webhook_urls:
+        resp = requests.post(url, json=body, timeout=15.0)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"webhook HTTP {resp.status_code}: {resp.text[:300]}")
+    print(text, flush=True)
 
 
 def relay(

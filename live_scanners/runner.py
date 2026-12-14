@@ -35,6 +35,7 @@ from live_scanners.relay import (
     identity_str,
     relay,
     row_to_payload,
+    send_restart_notice,
     send_test_webhook,
     webhook_urls_from_env,
 )
@@ -375,6 +376,7 @@ def loop(
         f"webhooks={len(webhook_urls)}{sw1_note}",
         flush=True,
     )
+    send_restart_notice(version, webhook_urls)
     last_bar = None
     polls = 0
     while True:

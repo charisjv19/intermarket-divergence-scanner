@@ -27,6 +27,7 @@ from live_scanners.relay import (
     identity_str,
     post_webhook,
     row_to_payload,
+    send_restart_notice,
     send_test_webhook,
 )
 from live_scanners.runner import (
@@ -274,6 +275,9 @@ class TestRelay(unittest.TestCase):
         self.assertEqual(posted[0][0], "https://hooks.example/x")
         text = posted[0][1]["text"]
         self.assertIn("TEST_WEBHOOK", text)
+        self.assertIn("[v8.8.1]", text)
+        self.assertIn("TEST from v8.8.1", text)
+        self.assertEqual(posted[0][1]["username"], "SMT v8.8.1")
         self.assertIn("MES  sw1", text)
         self.assertIn("sw1s: 3", text)
         self.assertIn("FVG target:", text)
@@ -301,6 +305,30 @@ class TestRelay(unittest.TestCase):
             self.assertIn("LONG", lines[1])
             self.assertIn("SHORT", lines[2])
             self.assertIn("v8.8.1", lines[1])
+
+    def test_send_restart_notice_posts_versioned_message(self):
+        posted = []
+
+        def fake_post(url, json=None, timeout=None):
+            posted.append((url, json))
+
+            class Resp:
+                status_code = 200
+                text = "ok"
+
+            return Resp()
+
+        with patch("live_scanners.relay.requests.post", fake_post):
+            send_restart_notice("v8.11", ["https://hooks.example/x"])
+        self.assertEqual(posted[0][0], "https://hooks.example/x")
+        self.assertIn("[v8.11]", posted[0][1]["text"])
+        self.assertIn("scanner restarted", posted[0][1]["text"])
+        self.assertEqual(posted[0][1]["username"], "SMT v8.11")
+
+    def test_send_restart_notice_noop_without_urls(self):
+        with patch("live_scanners.relay.requests.post") as fake_post:
+            send_restart_notice("v8.8.1", [])
+        fake_post.assert_not_called()
 
 
 class TestLocalEnv(unittest.TestCase):
@@ -667,6 +695,47 @@ class TestRunner(unittest.TestCase):
                     webhook_urls=[],
                 )
         self.assertEqual(sleeps, [])
+
+    def test_loop_posts_restart_notice_on_start(self):
+        posted = []
+
+        def fake_post(url, json=None, timeout=None):
+            posted.append(json)
+
+            class Resp:
+                status_code = 200
+                text = "ok"
+
+            return Resp()
+
+        summary = {
+            "last_bar_utc": "2026-09-29T14:31:00+00:00",
+            "skipped": False,
+            "es_bars": 11,
+            "nq_bars": 11,
+            "n_signals": 0,
+            "n_new": 0,
+            "reason": "scanned",
+        }
+        now = datetime(2026, 9, 29, 14, 32, 10, tzinfo=UTC)
+        with patch("live_scanners.runner.process_once", lambda *a, **k: summary):
+            with patch(
+                "live_scanners.runner.resolve_contracts_once",
+                lambda *a, **k: {"ES": "MES", "NQ": "MNQ"},
+            ):
+                with patch("live_scanners.relay.requests.post", fake_post):
+                    loop(
+                        "v8.11",
+                        client=StubClient(),
+                        scanner=FakeScanner(pd.DataFrame()),
+                        max_polls=1,
+                        sleep_fn=lambda *_: None,
+                        now_fn=lambda: now,
+                        webhook_urls=["https://hooks.example/x"],
+                    )
+        self.assertEqual(len(posted), 1)
+        self.assertIn("[v8.11] scanner restarted", posted[0]["text"])
+        self.assertEqual(posted[0]["username"], "SMT v8.11")
 
     def test_merge_ohlc_overlap_keeps_fresh(self):
         cached = pd.DataFrame(
