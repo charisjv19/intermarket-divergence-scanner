@@ -2,40 +2,30 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Live v8.7",
+      "name": "Live v8.8.1",
       "type": "debugpy",
       "request": "launch",
-      "module": "live_scanners.v87",
+      "module": "live_scanners.v881",
       "cwd": "${workspaceFolder}",
       "envFile": "${workspaceFolder}/.env",
       "console": "integratedTerminal",
       "justMyCode": true
     },
     {
-      "name": "Live v8.8 OOS",
+      "name": "Live v8.11",
       "type": "debugpy",
       "request": "launch",
-      "module": "live_scanners.v88",
+      "module": "live_scanners.v811",
       "cwd": "${workspaceFolder}",
       "envFile": "${workspaceFolder}/.env",
       "console": "integratedTerminal",
       "justMyCode": true
     },
     {
-      "name": "Live v8.10 dual-confirm",
+      "name": "Test Slack webhook (v8.8.1)",
       "type": "debugpy",
       "request": "launch",
-      "module": "live_scanners.v810",
-      "cwd": "${workspaceFolder}",
-      "envFile": "${workspaceFolder}/.env",
-      "console": "integratedTerminal",
-      "justMyCode": true
-    },
-    {
-      "name": "Test Slack webhook (v8.7)",
-      "type": "debugpy",
-      "request": "launch",
-      "module": "live_scanners.v87",
+      "module": "live_scanners.v881",
       "args": ["--test-webhook"],
       "cwd": "${workspaceFolder}",
       "envFile": "${workspaceFolder}/.env",
@@ -43,10 +33,10 @@
       "justMyCode": true
     },
     {
-      "name": "Test Slack webhook (v8.8 OOS)",
+      "name": "Test Slack webhook (v8.11)",
       "type": "debugpy",
       "request": "launch",
-      "module": "live_scanners.v88",
+      "module": "live_scanners.v811",
       "args": ["--test-webhook"],
       "cwd": "${workspaceFolder}",
       "envFile": "${workspaceFolder}/.env",
@@ -57,12 +47,7 @@
   "compounds": [
     {
       "name": "Both live scanners",
-      "configurations": ["Live v8.7", "Live v8.8 OOS"],
-      "stopAll": true
-    },
-    {
-      "name": "v8.7 + v8.8 OOS + v8.10",
-      "configurations": ["Live v8.7", "Live v8.8 OOS", "Live v8.10 dual-confirm"],
+      "configurations": ["Live v8.8.1", "Live v8.11"],
       "stopAll": true
     }
   ]

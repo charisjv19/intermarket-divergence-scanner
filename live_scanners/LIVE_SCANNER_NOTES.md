@@ -10,9 +10,10 @@ retune, push, or cut a new version.
 
 Currently open live versions (do not touch from this log):
 
-- `smt_scanner_v8_7.py` — live v8.7
-- `smt_scanner_v8_8.py` — tagged OOS v8.8
-- `smt_scanner_v8_10.py` — live dual-confirm v8.10
+- `smt_scanner_v8_8_1.py` — live v8.8.1 (tagged OOS v8.8 + LA1/LA2)
+- `smt_scanner_v8_11.py` — live v8.11 (v8.10 dual-confirm + LA1/LA2)
+
+Retired from live (originals stay in `scanner_versions/`): v8.7, v8.8, v8.10.
 
 Any version change, patch, push, or new scanner file requires:
 
@@ -23,9 +24,9 @@ Do not infer a code change from “this alert was wrong.” Threshold
 retunes (`ES_FVG_MIN`, lookahead, etc.) to recover one live print are
 overfit unless that explicit request flags them first.
 
-Machine record of what actually posted: `live_scanners/state/v87_alerts.jsonl`,
-`v88_alerts.jsonl`, `v810_alerts.jsonl` (gitignored). This file is the
-chart-vs-alert notes.
+Machine record of what actually posted: `live_scanners/state/v881_alerts.jsonl`,
+`v811_alerts.jsonl` (gitignored). Older `v87` / `v88` / `v810` jsonl files
+are kept as history and are not deleted. This file is the chart-vs-alert notes.
 
 ---
 
@@ -38,7 +39,7 @@ than deleting a line.
 ```md
 ## YYYY-MM-DD HH:MM ET — short title
 
-- **Versions:** v8.7 / v8.8 / v8.10 (which you were watching)
+- **Versions:** v8.8.1 / v8.11 (which you were watching)
 - **Slack:** posted / missing / late (relayed_at if known)
 - **Chart:** sw1, sw2, direction, MES vs MNQ, FVG time if any
 - **Kind:** miss | false | delay | format | protocol | ops
@@ -64,9 +65,10 @@ Kinds:
 
 ## Open queue
 
-Watch list only. Rows here do **not** start work on v8.7, v8.8, v8.10,
+Watch list only. Rows here do **not** start work on v8.8.1, v8.11,
 or any later version. Implementation needs an explicit ask plus
-verification.
+verification. Historical rows below still name v8.7 / v8.8 / v8.10
+because those were live when the note was written.
 
 | ID | Observation | Suggested track | Status |
 |----|-------------|-----------------|--------|

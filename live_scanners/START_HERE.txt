@@ -1,7 +1,7 @@
 SMT LIVE SCANNERS — start here (Visual Studio Code)
 
 This folder holds the live runners and copies of the scanners that are
-currently live: v8.7, tagged OOS v8.8 and v8.10. They poll TopstepX 1-minute MES/MNQ bars and
+currently live: v8.8.1 and v8.11. They poll TopstepX 1-minute MES/MNQ bars and
 post NEW signals to Slack.
 
 Use Visual Studio Code (VS Code) or Cursor. The Run and Debug configs
@@ -77,10 +77,10 @@ STEP 6 — Slack webhook (alerts to a channel)
 STEP 7 — Send a test message to Slack
 -------------------------------------
 1. Left sidebar: Run and Debug (play-with-bug icon), or Ctrl+Shift+D.
-2. Dropdown at the top: "Test Slack webhook (v8.8 OOS)".
+2. Dropdown at the top: "Test Slack webhook (v8.8.1)".
 3. Green play button.
-4. Check Slack. You should see a TEST_WEBHOOK message from "SMT v8.8".
-5. Repeat with "Test Slack webhook (v8.7)" if you want both bots verified.
+4. Check Slack. You should see a TEST_WEBHOOK message from "SMT v8.8.1".
+5. Repeat with "Test Slack webhook (v8.11)" so both versions are verified.
 
 If it errors "No Slack webhook", `.env` is missing SLACK_WEBHOOK_URL
 or VS Code is not using the `.env` in the repo folder (next to requirements.txt).
@@ -95,13 +95,10 @@ Option A — both at once
   Two terminals open. Leave both running.
 
 Option B — one at a time
-  Start "Live v8.7", then start "Live v8.8 OOS" the same way.
-
-Option C — all three live versions
-  Run and Debug dropdown → "v8.7 + v8.8 OOS + v8.10" → green play.
+  Start "Live v8.8.1", then start "Live v8.11" the same way.
 
 You should see a line like:
-  v8.8 live scanner  MES=CON.F.US.MES.Z26  MNQ=CON.F.US.MNQ.Z26  webhooks=1
+  v8.8.1 live scanner  MES=CON.F.US.MES.Z26  MNQ=CON.F.US.MNQ.Z26  webhooks=1
 
 Each process waits 1 second after the 1-minute bar close, pulls that
 close, then scores. Slack is only for NEW identities — a scanner with
@@ -110,8 +107,8 @@ nothing new does not post “no alert.”
 The first poll SEEDS names already in the last 36 hours. Those do not
 go to Slack. After that, only NEW identities post to Slack and also
 append to:
-  live_scanners\state\v87_alerts.jsonl
-  live_scanners\state\v88_alerts.jsonl
+  live_scanners\state\v881_alerts.jsonl
+  live_scanners\state\v811_alerts.jsonl
 
 Stop with the red square in the debug toolbar, or click the terminal
 and press Ctrl+C.
@@ -119,7 +116,7 @@ and press Ctrl+C.
 Live chart-vs-Slack notes (misses, late alerts, protocol ideas) are
 logged in LIVE_SCANNER_NOTES.md in this folder. Add a block at the top
 of the log when something looks wrong. Entries in that file do not
-change v8.7, v8.8, v8.10, or any other open scanner. Version changes
+change v8.8.1, v8.11, or any other open scanner. Version changes
 must be asked for by name and verified before they count as done.
 
 

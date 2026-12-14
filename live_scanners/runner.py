@@ -9,7 +9,7 @@ if new. A poll that overruns the next minute catch-up re-polls immediately
 (stdout only; Slack still new-identity-only).
 
 Scanner detection logic stays frozen per version. Live versions:
-v8.7, tagged OOS v8.8, v8.10, v8.8.1 (v8.8 + LA1/LA2), v8.11 (v8.10 + LA1/LA2).
+v8.8.1 (tagged OOS v8.8 + LA1/LA2) and v8.11 (v8.10 dual-confirm + LA1/LA2).
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from typing import Any, Callable, Optional
 
 import pandas as pd
 
-from backtesting_toolkit.reconstruct_v87 import reconstruct_signals
 from live_scanners.feed import DEFAULT_LOOKBACK_HOURS, snapshot
 from live_scanners.relay import (
     identity_str,
@@ -50,33 +49,13 @@ DEFAULT_EXTRA_CLOSE_SEC = 1.0
 # retrieveBars socket timeout for live polls (historical pull keeps 30s).
 LIVE_FETCH_TIMEOUT_SEC = 20.0
 
-# SHA256 of git show v8.8:smt_scanner_v8_8.py (OOS baseline, not origin/main).
-V88_OOS_SHA256 = "6d3580fbfc7b896db511b6781d5f572b83e941122feb99adf3ad54775efb7e8e"
-
 VERSIONS = {
-    "v8.7": {
-        "module": "smt_scanner_v8_7",
-        "reconstruct": True,
-        "levels_source": "reconstructed_v87_formula",
-    },
-    "v8.8": {
-        "module": "smt_scanner_v8_8",
-        "reconstruct": False,
-        "levels_source": "scanner_v88_oos",
-    },
-    "v8.10": {
-        "module": "smt_scanner_v8_10",
-        "reconstruct": False,
-        "levels_source": "scanner_v810_dual_confirm",
-    },
     "v8.8.1": {
         "module": "smt_scanner_v8_8_1",
-        "reconstruct": False,
         "levels_source": "scanner_v881",
     },
     "v8.11": {
         "module": "smt_scanner_v8_11",
-        "reconstruct": False,
         "levels_source": "scanner_v811",
     },
 }
@@ -107,18 +86,6 @@ def merge_webhook_urls(cli_urls: Optional[list[str]] = None) -> list[str]:
 def normalize_version(raw: str) -> str:
     key = str(raw).strip().lower().replace(" ", "")
     aliases = {
-        "8.7": "v8.7",
-        "v8.7": "v8.7",
-        "v87": "v8.7",
-        "87": "v8.7",
-        "8.8": "v8.8",
-        "v8.8": "v8.8",
-        "v88": "v8.8",
-        "88": "v8.8",
-        "8.10": "v8.10",
-        "v8.10": "v8.10",
-        "v810": "v8.10",
-        "810": "v8.10",
         "8.8.1": "v8.8.1",
         "v8.8.1": "v8.8.1",
         "v881": "v8.8.1",
@@ -129,10 +96,7 @@ def normalize_version(raw: str) -> str:
         "811": "v8.11",
     }
     if key not in aliases:
-        raise ValueError(
-            f"unsupported scanner version {raw!r}; "
-            "use v8.7, v8.8, v8.10, v8.8.1, or v8.11"
-        )
+        raise ValueError(f"unsupported scanner version {raw!r}; use v8.8.1 or v8.11")
     return aliases[key]
 
 
@@ -167,13 +131,6 @@ def save_seen(path: Path, keys: set[str]) -> None:
 def attach_levels(signals: pd.DataFrame, version: str) -> pd.DataFrame:
     spec = VERSIONS[normalize_version(version)]
     out = signals.copy()
-    if out.empty:
-        out["levels_source"] = spec["levels_source"]
-        return out
-    if spec["reconstruct"]:
-        out = reconstruct_signals(out)
-        out["levels_source"] = spec["levels_source"]
-        return out
     out["levels_source"] = spec["levels_source"]
     return out
 
@@ -381,7 +338,7 @@ def loop(
         client, es_contract=es_contract, nq_contract=nq_contract
     )
     sw1_note = ""
-    if version in ("v8.10", "v8.11"):
+    if version == "v8.11":
         sw1_note = (
             f"  sw1_staleness={getattr(scanner, 'SW1_STALENESS_MINS', '?')}min"
         )
@@ -459,7 +416,7 @@ def build_parser(version: Optional[str] = None) -> argparse.ArgumentParser:
     parser.add_argument(
         "--version",
         default=version,
-        help="v8.7, v8.8, v8.10, v8.8.1, or v8.11 (or python -m live_scanners.v881 / v811)",
+        help="v8.8.1 or v8.11 (or python -m live_scanners.v881 / live_scanners.v811)",
     )
     parser.add_argument("--once", action="store_true", help="One poll then exit")
     parser.add_argument(

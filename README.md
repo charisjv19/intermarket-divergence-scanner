@@ -12,10 +12,9 @@ This is an active research project. The scanner is built iteratively — each ve
 
 ```
 ├── live_scanners/                 # LIVE — what is running right now
-│   ├── smt_scanner_v8_7.py        #   live copy of v8.7 (frozen)
-│   ├── smt_scanner_v8_8.py        #   live copy of tagged OOS v8.8
-│   ├── smt_scanner_v8_10.py       #   live copy of v8.10 (dual-confirm + 90-min sw1 staleness)
-│   ├── runner.py, feed.py, relay.py, v87.py, v88.py, v810.py   # poll TopstepX, score, post to Slack
+│   ├── smt_scanner_v8_8_1.py      #   live copy of v8.8.1 (OOS v8.8 + LA1/LA2)
+│   ├── smt_scanner_v8_11.py       #   live copy of v8.11 (v8.10 dual-confirm + LA1/LA2)
+│   ├── runner.py, feed.py, relay.py, v881.py, v811.py   # poll TopstepX, score, post to Slack
 │   ├── START_HERE.txt             #   step-by-step VS Code setup
 │   ├── README.md
 │   ├── LIVE_SCANNER_NOTES.md      #   chart-vs-Slack observation log (observation only)
@@ -37,7 +36,9 @@ This is an active research project. The scanner is built iteratively — each ve
 │   ├── smt_scanner_v8_2.py … smt_scanner_v8_7.py
 │   ├── smt_scanner_v8_8.py        #   tagged OOS v8.8
 │   ├── smt_scanner_v8_9.py        #   NOT run live — its change is omitted going forward (see CHANGE_LOG)
-│   └── smt_scanner_v8_10.py
+│   ├── smt_scanner_v8_10.py
+│   ├── smt_scanner_v8_8_1.py      #   v8.8 + look-ahead fixes (live)
+│   └── smt_scanner_v8_11.py       #   v8.10 + look-ahead fixes (live)
 ├── tests/                         # v8.8 / v8.9 scanner correctness tests
 ├── tools/
 │   ├── swing_marker_detection.py / .pine        # 4-bar swing markers (Python + Pine)

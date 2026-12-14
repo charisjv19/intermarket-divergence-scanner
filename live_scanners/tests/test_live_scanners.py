@@ -1,8 +1,7 @@
-"""Live v8.7 / v8.8 scanners. Fake ProjectX client — no live API."""
+"""Live v8.8.1 / v8.11 scanners. Fake ProjectX client — no live API."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import tempfile
@@ -30,7 +29,6 @@ from live_scanners.relay import (
 from live_scanners.runner import (
     DEFAULT_EXTRA_CLOSE_SEC,
     LIVE_FETCH_TIMEOUT_SEC,
-    V88_OOS_SHA256,
     attach_levels,
     load_local_env,
     load_scanner,
@@ -168,14 +166,14 @@ class TestRelay(unittest.TestCase):
         self.assertEqual(identity_str(a), identity_str(b))
 
     def test_format_includes_version_and_levels(self):
-        payload = row_to_payload(_signal_row(), version="v8.8")
+        payload = row_to_payload(_signal_row(), version="v8.8.1")
         text = format_text(payload)
-        self.assertIn("[v8.8]", text)
+        self.assertIn("[v8.8.1]", text)
         self.assertIn("FVG_AFTER_SMT LONG MES", text)
         self.assertIn("entry 6700.5", text)
 
     def test_format_includes_swings_and_fvg(self):
-        payload = row_to_payload(_signal_row(), version="v8.8")
+        payload = row_to_payload(_signal_row(), version="v8.8.1")
         text = format_text(payload)
         self.assertIn("MES  sw1 2026-09-29 13:10 @ 6698", text)
         self.assertIn("sw2 2026-09-29 13:24 @ 6694", text)
@@ -184,7 +182,7 @@ class TestRelay(unittest.TestCase):
         self.assertIn("FVG target: after SMT  2026-09-29 13:25  6698-6703", text)
 
     def test_format_reports_15m_macro_regime(self):
-        payload = row_to_payload(_signal_row(), version="v8.8")
+        payload = row_to_payload(_signal_row(), version="v8.8.1")
         text = format_text(payload)
         self.assertIn("15m macro: BULLISH  (aligned LONG)", text)
         self.assertIn("MES STRONGLY BULLISH   MNQ BULLISH SLOWING", text)
@@ -196,7 +194,7 @@ class TestRelay(unittest.TestCase):
                 es_15m_bias="STRONGLY BEARISH",
                 nq_15m_bias="BEARISH SLOWING",
             ),
-            version="v8.8",
+            version="v8.8.1",
         )
         short_text = format_text(short)
         self.assertIn("15m macro: BEARISH (SLOWING)  (aligned SHORT)", short_text)
@@ -205,7 +203,7 @@ class TestRelay(unittest.TestCase):
     def test_format_lists_each_sw1_when_multiple(self):
         payload = row_to_payload(
             _signal_row(confirmations_count=3, alt_sw1_times="13:16, 13:21"),
-            version="v8.7",
+            version="v8.11",
         )
         text = format_text(payload)
         self.assertIn("sw1s: 3  13:10 (primary), 13:16, 13:21", text)
@@ -222,7 +220,7 @@ class TestRelay(unittest.TestCase):
                 pre_fvg_low=6699.25,
                 pre_fvg_high=6701.50,
             ),
-            version="v8.8",
+            version="v8.8.1",
         )
         text = format_text(payload)
         self.assertIn("FVG target: pre-existing  2026-09-29 13:18  6699.25-6701.5", text)
@@ -243,15 +241,15 @@ class TestRelay(unittest.TestCase):
             return Resp()
 
         with patch("live_scanners.relay.requests.post", fake_post):
-            post_webhook("https://hooks.example/x", row_to_payload(_signal_row(), version="v8.7"))
+            post_webhook("https://hooks.example/x", row_to_payload(_signal_row(), version="v8.8.1"))
         self.assertEqual(seen["url"], "https://hooks.example/x")
-        self.assertIn("[v8.7]", seen["json"]["text"])
+        self.assertIn("[v8.8.1]", seen["json"]["text"])
         self.assertTrue(seen["json"]["mrkdwn"])
         self.assertNotIn("payload", seen["json"])
 
     def test_send_test_webhook_requires_url(self):
         with self.assertRaises(RuntimeError):
-            send_test_webhook("v8.8", [])
+            send_test_webhook("v8.8.1", [])
 
     def test_send_test_webhook_posts(self):
         posted = []
@@ -266,7 +264,7 @@ class TestRelay(unittest.TestCase):
             return Resp()
 
         with patch("live_scanners.relay.requests.post", fake_post):
-            send_test_webhook("v8.8", ["https://hooks.example/x"])
+            send_test_webhook("v8.8.1", ["https://hooks.example/x"])
         self.assertEqual(posted[0][0], "https://hooks.example/x")
         text = posted[0][1]["text"]
         self.assertIn("TEST_WEBHOOK", text)
@@ -296,15 +294,16 @@ class TestLocalEnv(unittest.TestCase):
 
 class TestRunner(unittest.TestCase):
     def test_normalize_version(self):
-        self.assertEqual(normalize_version("8.7"), "v8.7")
-        self.assertEqual(normalize_version("v88"), "v8.8")
-        self.assertEqual(normalize_version("v810"), "v8.10")
         self.assertEqual(normalize_version("v881"), "v8.8.1")
         self.assertEqual(normalize_version("8.8.1"), "v8.8.1")
         self.assertEqual(normalize_version("v811"), "v8.11")
         self.assertEqual(normalize_version("8.11"), "v8.11")
         with self.assertRaises(ValueError):
-            normalize_version("v8.9")
+            normalize_version("v8.8")
+        with self.assertRaises(ValueError):
+            normalize_version("v8.10")
+        with self.assertRaises(ValueError):
+            normalize_version("v8.7")
 
     def test_new_rows_skips_seen_identities(self):
         frame = pd.DataFrame([_signal_row(), _signal_row(instrument="NQ", nq_sw2_price=24810)])
@@ -312,46 +311,6 @@ class TestRunner(unittest.TestCase):
         fresh = new_rows(frame, seen)
         self.assertEqual(len(fresh), 1)
         self.assertEqual(fresh.iloc[0]["instrument"], "NQ")
-
-    def test_v87_reconstruct_overwrites_missing_scanner_levels(self):
-        row = _signal_row()
-        row = row.drop(labels=["entry_price", "stop_loss", "take_profit", "target_R"])
-        out = attach_levels(pd.DataFrame([row]), "v8.7")
-        self.assertEqual(out.iloc[0]["entry_price"], 6700.50)
-        self.assertEqual(out.iloc[0]["stop_loss"], 6689.00)  # 6694 - 5.0
-        self.assertEqual(out.iloc[0]["target_R"], 3.0)
-        self.assertEqual(out.iloc[0]["levels_source"], "reconstructed_v87_formula")
-
-    def test_v88_keeps_scanner_levels(self):
-        out = attach_levels(pd.DataFrame([_signal_row()]), "v8.8")
-        self.assertEqual(out.iloc[0]["stop_loss"], 6689.00)
-        self.assertEqual(out.iloc[0]["levels_source"], "scanner_v88_oos")
-
-    def test_v88_module_is_tagged_oos_not_main(self):
-        root = Path(__file__).resolve().parents[1]  # live_scanners/
-        data = (root / "smt_scanner_v8_8.py").read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        self.assertEqual(digest, V88_OOS_SHA256)
-        scanner = load_scanner("v8.8")
-        self.assertEqual(scanner.SMT_IN_FVG_CONFIRM_MINS, 1.0)
-        self.assertTrue(hasattr(scanner, "fvg_window_is_contiguous"))
-        self.assertTrue(hasattr(scanner, "merge_es_nq_1m"))
-
-    def test_v810_dual_confirm_does_not_alter_tagged_oos(self):
-        root = Path(__file__).resolve().parents[1]  # live_scanners/
-        v88 = (root / "smt_scanner_v8_8.py").read_text(encoding="utf-8")
-        v810 = (root / "smt_scanner_v8_10.py").read_text(encoding="utf-8")
-        self.assertIn(
-            "_last_smt_long_nq = None if _last_smt_long_es else detect_smt_v86",
-            v88,
-        )
-        self.assertNotIn("None if _last_smt_long_es else", v810)
-        self.assertNotIn("None if _last_smt_short_es else", v810)
-        out = attach_levels(pd.DataFrame([_signal_row()]), "v8.10")
-        self.assertEqual(out.iloc[0]["levels_source"], "scanner_v810_dual_confirm")
-        scanner = load_scanner("v8.10")
-        self.assertEqual(scanner.SMT_IN_FVG_CONFIRM_MINS, 1.0)
-        self.assertEqual(scanner.SW1_PARALLEL_TOL_MINS, 0)
 
     def test_v881_keeps_scanner_levels(self):
         out = attach_levels(pd.DataFrame([_signal_row()]), "v8.8.1")
@@ -388,7 +347,7 @@ class TestRunner(unittest.TestCase):
                 "jsonl_path": root / "alerts.jsonl",
             }
             s1 = process_once(
-                "v8.8",
+                "v8.8.1",
                 client=client,
                 scanner=scanner,
                 paths=paths,
@@ -415,7 +374,7 @@ class TestRunner(unittest.TestCase):
 
             with patch("live_scanners.relay.requests.post", fake_post):
                 s2 = process_once(
-                    "v8.8",
+                    "v8.8.1",
                     client=client,
                     scanner=scanner,
                     paths=paths,
@@ -430,7 +389,7 @@ class TestRunner(unittest.TestCase):
             lines = paths["jsonl_path"].read_text().strip().splitlines()
             self.assertEqual(len(lines), 1)
             payload = json.loads(lines[0])
-            self.assertEqual(payload["version"], "v8.8")
+            self.assertEqual(payload["version"], "v8.8.1")
             self.assertEqual(payload["instrument"], "NQ")
 
     def test_process_once_does_not_slack_when_no_new_signal(self):
@@ -456,7 +415,7 @@ class TestRunner(unittest.TestCase):
             }
             with patch("live_scanners.relay.requests.post", fake_post):
                 process_once(
-                    "v8.7",
+                    "v8.8.1",
                     client=client,
                     scanner=scanner,
                     paths=paths,
@@ -465,7 +424,7 @@ class TestRunner(unittest.TestCase):
                     echo=False,
                 )
                 again = process_once(
-                    "v8.7",
+                    "v8.8.1",
                     client=client,
                     scanner=scanner,
                     paths=paths,
@@ -490,7 +449,7 @@ class TestRunner(unittest.TestCase):
                 "jsonl_path": root / "alerts.jsonl",
             }
             first = process_once(
-                "v8.8",
+                "v8.8.1",
                 client=client,
                 scanner=scanner,
                 paths=paths,
@@ -499,7 +458,7 @@ class TestRunner(unittest.TestCase):
                 echo=False,
             )
             skipped = process_once(
-                "v8.8",
+                "v8.8.1",
                 client=client,
                 scanner=scanner,
                 paths=paths,
@@ -599,7 +558,7 @@ class TestRunner(unittest.TestCase):
                 lambda *a, **k: {"ES": "MES", "NQ": "MNQ"},
             ):
                 loop(
-                    "v8.8",
+                    "v8.8.1",
                     client=StubClient(),
                     scanner=FakeScanner(pd.DataFrame()),
                     max_polls=2,
